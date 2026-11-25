@@ -49,6 +49,11 @@ Lemma val_match_FP_l p l v
   exists l', v = FP l'.
 Proof. destruct l; destruct v; ss; eauto. Qed.
 
+Lemma to_fp_inv v l
+  (TOFP: to_fp v = Some l) :
+  v = FP l.
+Proof. destruct v; ss; clarify. Qed.
+
 Lemma Msync_nth_src p m m' n v
   (MSC: Msync p m m')
   (NTH: nth_error m.(memory) n = Some v) :
@@ -104,20 +109,18 @@ Lemma seq_spec_safety_preservation
   sequential_safe (L := SpecLang) (uslh_prog p) sc.
 Proof.
   intros ds os sct RUN.
-  exploit ultimate_slh_bcc_multi; eauto.
+  assert (ISAFE: sequential_safe (L := IdealLang) p (S_Running (pc, r, m, sb, false))).
   { eapply seq_ideal_safety_preservation; eauto. }
+  exploit ultimate_slh_bcc_multi; eauto.
   intros (h' & ds' & os' & ic & IRUN & _ & MATCH').
-  assert (INV: ideal_safe_inv p ic).
-  { eapply ideal_safe_inv_sem; [exact WFP|exact UNUSED3| |exact IRUN]. ss. eauto. }
-  clear - INV MATCH' FST NCT WFP UNUSED1 UNUSED2 UNUSED3. simpl.
+  pose proof (ISAFE _ _ _ IRUN) as ISTEP.
+  clear - ISTEP MATCH' FST NCT WFP UNUSED1 UNUSED2 UNUSED3. simpl.
   inv MATCH'.
   (* Target matches source: the target executes the hardened source instruction. *)
-  - inv MATCH. destruct INV as [ [spv SP] INV].
+  - inv MATCH. destruct ISTEP as (ds0 & os0 & st0 & ISTEP).
     destruct REG as [REGX MSF].
     exploit src_lookup; eauto. intros [i INST].
     exploit src_inv; eauto. intros (i' & TINST & MI).
-    assert (TSP: r' ! sp = N spv).
-    { exploit Rsync1_sp; [exact REGX|]. rewrite SP. apply val_match_N_l. }
     exploit unused_prog_lookup; [exact UNUSED1|exact INST|]. intros U1.
     exploit unused_prog_lookup; [exact UNUSED2|exact INST|]. intros U2.
     exploit wf_prog_lookup; [exact WFP|exact INST|]. intros WFI.
@@ -137,11 +140,14 @@ Proof.
       * do 3 eexists. eapply SpecSMI_Branch with (b' := false); [exact TINST| |reflexivity|reflexivity|reflexivity].
         simpl. rewrite MSF. reflexivity.
       * do 3 eexists. eapply SpecSMI_Asgn; eauto.
-      * do 3 eexists. eapply SpecSMI_Load_Misspec; [exact TINST| |reflexivity].
-        simpl. rewrite TSP. reflexivity.
-    (* No misspeculation: the source takes a sequential step, which the target mirrors. *)
-    + destruct (INV [] [] _ (sem_refl (L := SeqLang) p _)) as (os0 & st0 & SSTEP).
-      assert (EVAL: forall e, e_unused msf e -> e_unused callee e -> wf_expr p e ->
+      * inv ISTEP; clarify.
+        all: pose proof (Rsync1_sp _ _ _ _ REGX) as TSP;
+             match goal with H: _ ! sp = N _ |- _ => rewrite H in TSP end;
+             apply val_match_N_l in TSP.
+        all: do 3 eexists; eapply SpecSMI_Load_Misspec; [exact TINST| |reflexivity];
+             simpl; rewrite TSP; reflexivity.
+    (* No misspeculation: the source takes a non-speculative ideal step, which the target mirrors. *)
+    + assert (EVAL: forall e, e_unused msf e -> e_unused callee e -> wf_expr p e ->
                      to_nat (eval r' <{{ (msf = 1) ? 0 : e }}>) = to_nat (eval r e)).
       { intros e UE1 UE2 WFE. simpl. rewrite MSF. simpl.
         symmetry. eapply eval_regs_eq_nat; eauto. apply wf_expr_wf_exp. auto. }
@@ -149,49 +155,56 @@ Proof.
       * match goal with H: match_simple_inst_uslh _ _ |- _ => inv H end.
         -- do 3 eexists. eapply SpecSMI_Skip; eauto.
         -- do 3 eexists. eapply SpecSMI_Jump; eauto.
-        -- inv SSTEP; clarify. simpl in U1, U2, WFI. des.
+        -- inv ISTEP; clarify. simpl in U1, U2, WFI. des.
            exploit Msync_nth_src; eauto. intros (tv & NTH' & _).
            do 3 eexists. eapply SpecSMI_Load; [exact TINST| |exact NTH'].
            rewrite EVAL; eauto.
-        -- inv SSTEP; clarify. simpl in U1, U2, WFI. des.
+        -- inv ISTEP; clarify. simpl in U1, U2, WFI. des.
            do 3 eexists. eapply SpecSMI_Store; [exact TINST|].
            rewrite EVAL; eauto.
         -- do 3 eexists. eapply SpecSMI_Asgn; eauto.
-        -- inv SSTEP; clarify. simpl in U1, U2, WFI. des.
+        -- inv ISTEP; clarify. simpl in U1, U2, WFI. des.
            do 3 eexists. eapply SpecSMI_Div; [exact TINST| |]; rewrite EVAL; eauto.
         -- do 3 eexists. eapply SpecSMI_Term; eauto.
-      * inv SSTEP; clarify. simpl in U1, U2, WFI. des.
+      * inv ISTEP; clarify. simpl in U1, U2, WFI. des.
         do 3 eexists. eapply SpecSMI_Branch with (b' := false); [exact TINST| |reflexivity|reflexivity|reflexivity].
         rewrite EVAL; eauto.
       * do 3 eexists. eapply SpecSMI_Asgn; eauto.
-      * inv SSTEP; clarify.
-        exploit Msync_nth_src; eauto. intros (tv & NTH' & _).
-        do 3 eexists. eapply SpecSMI_Load; [exact TINST| |exact NTH'].
-        simpl. rewrite TSP. simpl. congruence.
+      * inv ISTEP; clarify.
+        all: pose proof (Rsync1_sp _ _ _ _ REGX) as TSP;
+             match goal with H: _ ! sp = N _ |- _ => rewrite H in TSP end;
+             apply val_match_N_l in TSP.
+        all: exploit Msync_nth_src; eauto; intros (tv & NTH' & _).
+        all: do 3 eexists; eapply SpecSMI_Load; [exact TINST| |exact NTH'];
+             simpl; rewrite TSP; reflexivity.
   (* Procedure entry: the target executes ctarget. *)
   - do 3 eexists. eapply SpecSMI_CTarget; eauto.
   (* Procedure entry: the target updates msf. *)
   - do 3 eexists. eapply SpecSMI_Asgn; eauto.
   (* Call: the target executes the masked call. *)
-  - destruct INV as [ [spv SP] INV].
+  - destruct ISTEP as (ds0 & os0 & st0 & ISTEP).
     destruct REG as [REGX MSF].
-    assert (TSP: r' ! sp = N spv).
-    { exploit (REGX sp); [split; discriminate|auto|]. rewrite SP. apply val_match_N_l. }
     destruct ms; simpl in MSF.
-    + do 3 eexists. eapply SpecSMI_Call_Misspec; [exact TCALL| |exact TSP].
-      simpl. rewrite MSF. reflexivity.
-    + destruct (INV [] [] _ (sem_refl (L := SeqLang) p _)) as (os0 & st0 & SSTEP).
-      exploit unused_prog_lookup; [exact UNUSED1|exact CALL|]. intros U1.
+    + inv ISTEP; clarify.
+      all: pose proof (Rsync1_sp _ _ _ _ REGX) as TSP;
+           match goal with H: _ ! sp = N _ |- _ => rewrite H in TSP end;
+           apply val_match_N_l in TSP.
+      all: do 3 eexists; eapply SpecSMI_Call_Misspec; [exact TCALL| |exact TSP];
+           simpl; rewrite MSF; reflexivity.
+    + exploit unused_prog_lookup; [exact UNUSED1|exact CALL|]. intros U1.
       exploit unused_prog_lookup; [exact UNUSED2|exact CALL|]. intros U2.
       exploit wf_prog_lookup; [exact WFP|exact CALL|]. intros WFI.
       exploit eval_regs_eq; [exact U1|exact U2|apply wf_expr_wf_exp; exact WFI|exact REGX|]. intros VM.
-      inv SSTEP; clarify. rewrite SP in *. clarify.
-      match goal with H: to_fp (eval r fp) = Some _ |- _ => rename H into EFP end.
-      destruct (eval r fp) eqn:EV; try discriminate EFP. simpl in EFP. clarify.
-      exploit val_match_FP_l; [exact VM|]. intros [l' EV'].
-      do 3 eexists. eapply SpecSMI_Call with (pc' := (0, 0)); [exact TCALL| |exact TSP| |reflexivity].
-      * simpl. rewrite MSF. simpl. rewrite EV'. reflexivity.
-      * destruct MSC as [_ TOP]. rewrite <- TOP. eauto.
+      inv ISTEP; clarify.
+      all: try match goal with H: false = false -> _ |- _ => specialize (H eq_refl) end.
+      all: pose proof (Rsync1_sp _ _ _ _ REGX) as TSP;
+           match goal with H: _ ! sp = N _ |- _ => rewrite H in TSP end;
+           apply val_match_N_l in TSP.
+      all: match goal with H: to_fp (eval _ _) = Some _ |- _ => apply to_fp_inv in H; rewrite H in VM end.
+      all: exploit val_match_FP_l; [exact VM|]; intros [l' EV'].
+      all: do 3 eexists; eapply SpecSMI_Call with (pc' := (0, 0)); [exact TCALL| |exact TSP| |reflexivity];
+           [simpl; rewrite MSF; simpl; rewrite EV'; reflexivity
+           |destruct MSC as [_ TOP]; rewrite <- TOP; eauto].
   (* Faulty call: the target faults on a missing ctarget. *)
   - do 3 eexists. eapply SpecSMI_Fault; eauto.
   (* Branch hardening steps. *)
@@ -215,11 +228,11 @@ Proof.
     { exploit (REGX sp); [split; discriminate|auto|]. rewrite SP. apply val_match_N_l. }
     destruct ms.
     + do 3 eexists. eapply SpecSMI_Load_Misspec; [exact NXT2| |reflexivity]. simpl. rewrite TSP. reflexivity.
-    + destruct INV as [_ INV].
-      destruct (INV [] [] _ (sem_refl (L := SeqLang) p _)) as (os0 & st0 & SSTEP).
-      inv SSTEP; clarify. rewrite SP in *. clarify.
-      exploit Msync_nth_src; eauto. intros (tv & NTH' & _).
-      do 3 eexists. eapply SpecSMI_Load; [exact NXT2| |exact NTH']. simpl. rewrite TSP. reflexivity.
+    + destruct ISTEP as (ds0 & os0 & st0 & ISTEP).
+      inv ISTEP; clarify.
+      all: rewrite SP in *; clarify.
+      all: exploit Msync_nth_src; eauto; intros (tv & NTH' & _).
+      all: do 3 eexists; eapply SpecSMI_Load; [exact NXT2| |exact NTH']; simpl; rewrite TSP; reflexivity.
   (* Return: the target returns to the (possibly masked) return address. *)
   - exploit src_inv; eauto. intros (i' & TINST & MI). inv MI; [inv SIMPL|].
     rewrite SYNC in PC. clarify.
@@ -229,20 +242,20 @@ Proof.
     destruct ms.
     + destruct CALLEE as [SLOT _].
       do 3 eexists. eapply SpecSMI_Ret_Misspec_Step; [exact NXT3|exact TSP|exact SLOT].
-    + destruct INV as [_ INV].
-      destruct (INV [] [] _ (sem_refl (L := SeqLang) p _)) as (os0 & st0 & SSTEP).
-      inv SSTEP; clarify. rewrite SP in *. clarify.
-      exploit Msync_nth_src; eauto. intros (tv & NTH' & VM).
-      rewrite CALLEE in NTH'. clarify.
-      exploit val_match_FP_l; eauto. intros [l' CALLEE'].
-      rewrite CALLEE' in CALLEE.
-      do 3 eexists. eapply SpecSMI_Ret_Step; [exact NXT3|exact TSP| |exact CALLEE].
-      destruct MSC as [_ TOP]. rewrite <- TOP. eauto.
+    + destruct ISTEP as (ds0 & os0 & st0 & ISTEP).
+      inv ISTEP; clarify.
+      all: rewrite SP in *; clarify.
+      all: exploit Msync_nth_src; eauto; intros (tv & NTH' & VM).
+      all: rewrite CALLEE in NTH'; clarify.
+      all: exploit val_match_FP_l; eauto; intros [l' CALLEE'].
+      all: rewrite CALLEE' in CALLEE.
+      all: do 3 eexists; eapply SpecSMI_Ret_Step; [exact NXT3|exact TSP| |exact CALLEE];
+           destruct MSC as [_ TOP]; rewrite <- TOP; eauto.
   (* After return: the target updates msf. *)
   - do 3 eexists. eapply SpecSMI_Asgn; eauto.
   - auto.
   - auto.
-Unshelve. repeat econs.
+Unshelve. all: repeat econs.
 Qed.
 
 Lemma seq_spec_safety_preservation_init_aux

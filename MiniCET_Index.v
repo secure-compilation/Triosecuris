@@ -350,6 +350,7 @@ Inductive ideal_eval_small_step_inst (p:prog) :
       p[[pc]] = Some <{{ call e }}> ->
       (if ms then Some (0,0) else to_fp (eval r e)) = Some l ->
       r ! sp = N sp_val ->
+      (ms = false -> S sp_val < stack_top m) ->
       (forall blk, nth_error p (fst pc') = Some blk -> snd blk = false \/ snd pc' <> 0) ->
       p |- <(( S_Running ((pc, r, m), sbuffer, ms) ))> -->i_[DCall pc']^^[OCall l sp_val] <(( S_Fault ))>
   | ISMI_Ret_Dir : forall pc r m pc' pc'' ms' sp_val sbuffer,
@@ -3583,6 +3584,7 @@ Proof.
       * eapply bcc_step with (ds_s := [DCall pc'0]) (os_s := [OCall l_src sp_val]) (ic2 := S_Fault).
         { eapply ISMI_Call_F; eauto.
           - rewrite EV. ss.
+          - intros _. destruct MSC as [_ TOP]. rewrite TOP. assumption.
           - i. destruct blk as [b0 bb]. destruct bb; auto. right. ii. destruct pc'0; ss. subst.
             eapply CTD. eapply ctarget_exists; eauto. }
         { tcomp. }
@@ -3612,7 +3614,7 @@ Proof.
           simpl. rewrite t_update_neq by discriminate. rewrite MS.
           rewrite t_update_neq by discriminate. simpl. rewrite MSF. simpl. des_ifs. }
       * eapply bcc_step with (ds_s := [DCall pc'0]) (os_s := [OCall (0, 0) sp_val]) (ic2 := S_Fault).
-        { eapply ISMI_Call_F; eauto.
+        { eapply ISMI_Call_F; eauto; [intros X; discriminate X|].
           i. destruct blk as [b0 bb]. destruct bb; auto. right. ii. destruct pc'0; ss. subst.
           eapply CTD. eapply ctarget_exists; eauto. }
         { tcomp. }
