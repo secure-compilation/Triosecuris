@@ -66,7 +66,7 @@ Lemma seq_ideal_safety_preservation
   (WFP: wf_prog p)
   (NCT: no_ct_prog p)
   (FST: first_blk_call p)
-  (UNUSED: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (SEQ: sequential_safe (L := SeqLang) p (S_Running (pc, r, m))) :
   sequential_safe (L := IdealLang) p (S_Running (pc, r, m, sb, false)).
 Proof.
@@ -78,7 +78,7 @@ Lemma ultimate_slh_bcc_multi p sc ds os sc'
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
-  (UNUSED3: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (RUN: uslh_prog p |- <(( sc ))> -->*_ ds ^^ os <(( sc' ))>) :
   forall h ic,
     uslh_sim p h ic sc ->
@@ -88,7 +88,7 @@ Lemma ultimate_slh_bcc_multi p sc ds os sc'
 Proof.
   induction RUN as [sc | sc sci sc' ds1 os1 ds2 os2 STEP RUN IH]; intros h ic SIM SAFE.
   { exists h, [], [], ic. split; [apply (sem_refl (L := IdealLang))|exact SIM]. }
-  destruct (uslh_safe_step_preserves_sim p 0 NCT WFP UNUSED1 UNUSED2 UNUSED3 ds1 h os1 ic sc sci SIM SAFE STEP)
+  destruct (uslh_safe_step_preserves_sim p 0 NCT WFP UNUSED1 UNUSED2 SPW ds1 h os1 ic sc sci SIM SAFE STEP)
     as (ici & osi & RUNi & _ & SIMi).
   destruct (IH _ ici SIMi (sequential_safe_sem SAFE RUNi)) as (h' & ds' & os' & ic' & RUN' & SIM').
   exists h'. do 2 eexists. exists ic'.
@@ -103,7 +103,7 @@ Lemma seq_spec_safety_preservation
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
-  (UNUSED3: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (SEQ: sequential_safe (L := SeqLang) p (S_Running (pc, r, m)))
   (MATCH: uslh_sim p h (S_Running (pc, r, m, sb, false)) sc) :
   sequential_safe (L := SpecLang) (uslh_prog p) sc.
@@ -114,7 +114,7 @@ Proof.
   exploit ultimate_slh_bcc_multi; eauto.
   intros (h' & ds' & os' & ic & IRUN & _ & MATCH').
   pose proof (ISAFE _ _ _ IRUN) as ISTEP.
-  clear - ISTEP MATCH' FST NCT WFP UNUSED1 UNUSED2 UNUSED3. simpl.
+  clear - ISTEP MATCH' FST NCT WFP UNUSED1 UNUSED2 SPW. simpl.
   inv MATCH'.
   (* Target matches source: the target executes the hardened source instruction. *)
   - inv MATCH. destruct ISTEP as (ds0 & os0 & st0 & ISTEP).
@@ -280,7 +280,7 @@ Lemma seq_spec_safety_preservation_init
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
-  (UNUSED3: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (SEQ: sequential_safe (L := SeqLang) p (initial_machine (L := SeqLang) p (r, m)))
   (SYNC: uslh_sync isp p (r, m) (r', m')) :
   sequential_safe (L := SpecLang) (uslh_prog p) (initial_machine (L := SpecLang) (uslh_prog p) (r', m')).
@@ -288,5 +288,5 @@ Proof.
   pose proof SYNC as (_ & _ & SP & _). simpl in SP.
   destruct (seq_spec_safety_preservation_init_aux p r r' m m' isp FST SYNC) as [h MATCH].
   exact (seq_spec_safety_preservation p (0, 0) r m (mirror_mem m) isp h _
-           SP FST NCT WFP UNUSED1 UNUSED2 UNUSED3 SEQ MATCH).
+           SP FST NCT WFP UNUSED1 UNUSED2 SPW SEQ MATCH).
 Qed.
