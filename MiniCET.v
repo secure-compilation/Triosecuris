@@ -637,6 +637,36 @@ Fixpoint group_by_proc_impl (p: prog) (current_proc_acc: prog) : list prog :=
 Definition group_by_proc (p: prog) : list prog :=
   group_by_proc_impl p [].
 
+Definition proc_insts (p : prog) : list inst := List.concat (map fst p).
+
+Lemma group_by_proc_impl_concat q acc :
+  List.concat (group_by_proc_impl q acc) = List.rev acc ++ q.
+Proof.
+  assert (REV: forall (l: prog), rev l = List.rev l).
+  { intros l. unfold rev. rewrite rev_append_correct, app_nil_r. reflexivity. }
+  revert acc. induction q as [|[blk b] tl IH]; intros acc.
+  - destruct acc; cbn [group_by_proc_impl List.concat]; rewrite ?REV, ?app_nil_r; reflexivity.
+  - destruct b; [destruct acc|]; cbn [group_by_proc_impl List.concat]; rewrite ?IH, ?REV; try reflexivity.
+    simpl. rewrite <- app_assoc. reflexivity.
+Qed.
+
+Lemma group_by_proc_concat p :
+  List.concat (group_by_proc p) = p.
+Proof. unfold group_by_proc. rewrite group_by_proc_impl_concat. reflexivity. Qed.
+
+Lemma in_group_by_proc p blk b i
+  (INB: In (blk, b) p)
+  (INI: In i blk) :
+  exists proc n, In proc (group_by_proc p) /\ nth_error (proc_insts proc) n = Some i.
+Proof.
+  rewrite <- group_by_proc_concat in INB. apply in_concat in INB.
+  destruct INB as (proc & INPROC & INB).
+  assert (INP: In i (proc_insts proc)).
+  { unfold proc_insts. apply in_concat.
+    exists blk. split; [apply (in_map fst) in INB; exact INB|exact INI]. }
+  apply In_nth_error in INP. destruct INP as (n & NTH). eauto.
+Qed.
+
 Definition sample_prog_for_grouping : prog := [
   (nil, true);
   (nil, false);

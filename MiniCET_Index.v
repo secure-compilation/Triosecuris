@@ -1179,9 +1179,9 @@ Lemma block_always_terminator_prog p pc i
   (NT: ~ is_terminator i) :
   exists i', p[[pc+1]] = Some i'.
 Proof.
-  inv WF. des. eapply block_always_terminator_prog_aux; eauto.
-  eapply Forall_and_inv in H0. des. eapply Forall_and_inv in H1. des.
-  eauto.
+  destruct WF as (_ & WFB & _). eapply block_always_terminator_prog_aux; eauto.
+  eapply Forall_and_inv in WFB. destruct WFB as [_ WFB].
+  eapply Forall_and_inv in WFB. destruct WFB as [WFB _]. exact WFB.
 Qed.
 
 Import MonadNotation.
@@ -1600,14 +1600,12 @@ Proof.
 Qed.
 
 Lemma src_simple_inv p tp pc tpc i
-  (UNUSED: unused_prog sp p)
   (SIMP: simple_inst i)
   (TRP: uslh_prog p = tp)
   (PS: pc_sync p pc = Some tpc)
   (INST: p[[pc]] = Some <{{ i }}>) :
   exists i', tp[[tpc]] = Some <{{ i' }}> /\ match_simple_inst_uslh i i'.
 Proof.
-  exploit unused_prog_lookup; eauto. intros UNUSEDI.
   destruct pc as [l o]. destruct tpc as [l' o'].
   assert (l' = l).
   { clear -PS. unfold pc_sync in *. des_ifs. }
@@ -1902,7 +1900,6 @@ Qed.
 
 Lemma src_inv p tp pc tpc i
   (NCT: no_ct_prog p)
-  (UNUSED: unused_prog sp p)
   (TRP: uslh_prog p = tp)
   (PS: pc_sync p pc = Some tpc)
   (INST: p[[pc]] = Some <{{ i }}>) :
@@ -2193,7 +2190,7 @@ Lemma wf_prog_lookup p pc i
   (INST: p [[pc]] = Some i) :
   wf_instr p i.
 Proof.
-  destruct pc; ss. des_ifs_safe. inv WF.
+  destruct pc; ss. des_ifs_safe. destruct WF as (_ & H0 & _).
   rewrite Forall_forall in H0. eapply nth_error_In in Heq.
   eapply H0 in Heq. unfold wf_block in Heq. des.
   rewrite Forall_forall in Heq1. eapply nth_error_In in INST. eauto.
@@ -2352,7 +2349,7 @@ Proof.
     intros (blk' & c' & np' & NTH' & USLH').
     rewrite NTH' in NTH. clarify.
     eapply uslh_blk_nonempty_res; eauto.
-    inv WFP. rewrite Forall_forall in H0.
+    destruct WFP as (_ & H0 & _). rewrite Forall_forall in H0.
     eapply nth_error_In in SRC. eapply H0 in SRC.
     red in SRC. des. auto.
   - rewrite nth_error_app2 in NTH; auto.
@@ -2657,7 +2654,6 @@ Qed.
 Lemma tgt_inv
   p pc pc' i'
   (NCT: no_ct_prog p)
-  (UNUSED: unused_prog sp p)
   (TGT: (uslh_prog p) [[pc']] = Some i')
   (SYNC: pc_sync p pc = Some pc') :
   exists i, p[[pc]] = Some i /\ match_inst_uslh p pc i i'.
@@ -2951,7 +2947,6 @@ Qed.
 Lemma wf_ret_tgt p pc tpc
   (WFP: wf_prog p)
   (NCT: no_ct_prog p)
-  (UNUSED: unused_prog sp p)
   (RET: ret_sync p pc = Some tpc) :
   wf_ret (uslh_prog p) tpc.
 Proof.
@@ -2985,7 +2980,6 @@ Qed.
 Lemma wf_ret_rsync_tgt p sr tr x l o
   (WFP: wf_prog p)
   (NCT: no_ct_prog p)
-  (UNUSED: unused_prog sp p)
   (RET: Rsync p sr tr false)
   (MSF: x <> msf)
   (CALLEE: x <> callee)
@@ -3053,6 +3047,16 @@ Lemma Rsync1_sp p r r' ms
   val_match p (r ! sp) (r' ! sp).
 Proof. eapply REG; [split; discriminate | auto]. Qed.
 
+Lemma eval_sp_offset_match p r r' ms e n
+  (REG: Rsync1 p r r' ms)
+  (E: e = <{ $sp + #n }> \/ e = <{ $sp - #n }>) :
+  val_match p (eval r e) (eval r' e).
+Proof.
+  exploit Rsync1_sp; eauto. intros VM.
+  destruct E as [-> | ->]; simpl;
+    destruct (r ! sp) as [a| [l o] |], (r' ! sp) as [a'| [l' o'] |]; ss; subst; auto.
+Qed.
+
 Lemma Rsync1_mono p r r' ms ms'
   (REG: Rsync1 p r r' ms)
   (MS: ms = true -> ms' = true) :
@@ -3108,7 +3112,7 @@ Lemma pc_sync_entry p l blk
   (BLK: nth_error p l = Some (blk, false)) :
   pc_sync p (l, 0) = Some (l, 0).
 Proof.
-  inv WFP. rewrite Forall_forall in H0. exploit H0; [eapply nth_error_In; eauto|]. i.
+  destruct WFP as (_ & H0 & _). rewrite Forall_forall in H0. exploit H0; [eapply nth_error_In; eauto|]. i.
   red in x0. des. unfold nonempty_block in x0. ss.
   destruct blk; [ss; lia|].
   unfold pc_sync. ss. rewrite nth_error_map. rewrite BLK. ss.
@@ -3218,17 +3222,12 @@ Proof.
   injection RS as <-. exists fp, l', o'. splits; reflexivity.
 Qed.
 
-Definition writes_reg (x: string) (i: inst) : Prop :=
-  match i with
-  | IAsgn y _ | IDiv y _ _ | ILoad y _ => y = x
-  | _ => False
-  end.
-
 Lemma tctrl_spec_step p_s p st st' ds os
   (STEP: p |- <(( st ))> -->_ ds ^^ os <(( st' ))>)
-  (NOSP: forall pc r m sb ms i,
+  (SPW: forall pc r m sb ms i,
       st = S_Running ((pc, r, m), sb, false, ms) ->
-      p[[pc]] = Some i -> ~ writes_reg sp i) :
+      p[[pc]] = Some i -> writes_reg sp i ->
+      exists n, i = <{{ sp := $sp + #n }}> \/ i = <{{ sp := $sp - #n }}>) :
   tctrl_step (tctrl p_s p st) ds os = tctrl p_s p st'.
 Proof.
   inv STEP; cbn [tctrl]; unfold tctrl_step; cbn [hs_ct hs_tgt hs_tpc hs_sp].
@@ -3240,8 +3239,10 @@ Proof.
        | H: fetch _ _ = Some _ |- _ => rewrite H
        end;
        unfold hs_set; cbn [hs_src hs_tgt]; try rewrite t_update_eq; try reflexivity.
-  all: rewrite t_update_neq; [reflexivity|].
-  all: intros ->; eapply NOSP; [reflexivity|eassumption|ss].
+  all: destruct (string_dec x sp) as [->|NE].
+  all: try (rewrite t_update_neq by auto; try (rewrite (proj2 (String.eqb_neq x sp) NE)); reflexivity).
+  all: exploit SPW; [reflexivity|eassumption|reflexivity|]; intros (k & [EQ|EQ]); inv EQ.
+  all: rewrite !t_update_eq; reflexivity.
 Qed.
 
 Lemma val_match_sync_fp p a b
@@ -3346,23 +3347,55 @@ Proof.
   intros (ds1 & os1 & st1 & STEP1). inv STEP1; eauto.
 Qed.
 
-Lemma match_cfgs_ext_no_sp_write p s t
+Lemma sp_write_src p pc i
+  (SPW: sp_writes_in_convention p)
+  (INST: p[[pc]] = Some i)
+  (WR: writes_reg sp i) :
+  exists n, i = <{{ sp := $sp + #n }}> \/ i = <{{ sp := $sp - #n }}>.
+Proof.
+  destruct pc as [l o]. simpl in INST.
+  destruct (nth_error p l) as [ [blk b] |] eqn:BLK; [|discriminate]. simpl in INST.
+  exploit (in_group_by_proc p blk b i); [eapply nth_error_In; eauto|eapply nth_error_In; eauto|].
+  intros (proc & n & INPROC & NTH).
+  unfold sp_writes_in_convention in SPW. rewrite Forall_forall in SPW.
+  destruct (SPW proc INPROC n i NTH WR) as (k & [(_ & ->)|(_ & ->)]); eauto.
+Qed.
+
+Lemma unused_sp_writes_in_convention p
+  (UNUSED: unused_prog sp p) :
+  sp_writes_in_convention p.
+Proof.
+  unfold sp_writes_in_convention. rewrite Forall_forall.
+  intros proc INPROC n i NTH WR. exfalso.
+  apply nth_error_In in NTH. unfold proc_insts in NTH. apply in_concat in NTH.
+  destruct NTH as (blk & INB & INI). apply in_map_iff in INB. destruct INB as ([blk' b] & <- & INB).
+  assert (INP: In (blk', b) p).
+  { rewrite <- (group_by_proc_concat p). apply in_concat. eauto. }
+  apply In_nth_error in INP. destruct INP as (l & BLK).
+  apply In_nth_error in INI. destruct INI as (o & NTHO).
+  exploit (unused_prog_lookup sp p (l, o) i UNUSED); [simpl; rewrite BLK; simpl; exact NTHO|].
+  intros U. destruct i; simpl in WR, U; try contradiction; des; congruence.
+Qed.
+
+Lemma match_cfgs_ext_sp_write p s t
   (NCT: no_ct_prog p)
-  (UNUSED3: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (MATCH: match_cfgs_ext p s t) :
   forall pc r m sb ms i,
     t = S_Running ((pc, r, m), sb, false, ms) ->
-    (uslh_prog p)[[pc]] = Some i -> ~ writes_reg sp i.
+    (uslh_prog p)[[pc]] = Some i -> writes_reg sp i ->
+    exists n, i = <{{ sp := $sp + #n }}> \/ i = <{{ sp := $sp - #n }}>.
 Proof.
-  intros pc0 r0 m0 sb0 ms0 i0 EQ FETCH.
+  intros pc0 r0 m0 sb0 ms0 i0 EQ FETCH WR.
   inv MATCH; clarify.
   { inv MATCH0.
     exploit tgt_inv; eauto. intros (si & SRC & MI).
-    exploit unused_prog_lookup; try eapply UNUSED3; eauto. intros U3.
-    inv MI; [inv MATCH; ss; des; auto| | |]; ss; intro X; inv X. }
+    inv MI; [inv MATCH| | |]; ss; clarify.
+    all: exploit (sp_write_src p _ _ SPW SRC); [reflexivity|];
+         intros (n & [EQ|EQ]); clarify; eauto. }
   all: exploit src_inv; try eapply RET; eauto; intros (ti & TI & MI);
        inv MI; [inv SIMPL|]; rewrite SYNC in PC; clarify.
-  all: ss; intro X; inv X.
+  all: ss; clarify.
 Qed.
 
 Arguments tctrl : simpl never.
@@ -3416,7 +3449,7 @@ Lemma ultimate_slh_bcc_single (p: prog) ic1 sc1 sc2 ds os (h : option uslh_hstat
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
-  (UNUSED3: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (MATCH: uslh_sim p h ic1 sc1)
   (TGT: uslh_prog p |- <(( sc1 ))> -->_ ds^^os <(( sc2 ))>)
   (SAFE: sequential_safe (L := IdealLang) p ic1) :
@@ -3426,7 +3459,7 @@ Lemma ultimate_slh_bcc_single (p: prog) ic1 sc1 sc2 ds os (h : option uslh_hstat
 Proof.
   destruct MATCH as [-> MATCH].
   rewrite (tctrl_spec_step p (uslh_prog p) sc1 sc2 ds os TGT
-             (match_cfgs_ext_no_sp_write p ic1 sc1 NCT UNUSED3 MATCH)).
+             (match_cfgs_ext_sp_write p ic1 sc1 NCT SPW MATCH)).
   enough (CORE: exists os' ic2,
              p |- <(( ic1 ))> -->i*_ (uslh_Tdir (tctrl p (uslh_prog p) sc1) ds) ^^ os' <(( ic2 ))>
              /\ match_cfgs_ext p ic2 sc2
@@ -3447,16 +3480,19 @@ Proof.
     + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI.
       * inv MATCH.
         exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-        exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-        exploit unused_prog_lookup; try eapply UNUSED3; eauto. intros U3. ss. des.
+        exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2. ss. des.
         eapply bcc_step with (ic2 := S_Running ((pc+1, x !-> eval r e; r, m), sb, ms));
           [econs; eauto|tcomp|tcomp|ss; econs|].
         econs. econs; eauto.
         { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
         { inv REG. eapply Rsync1_Rsync.
-          - eapply Rsync1_upd; eauto. i. des; clarify.
-            eapply eval_regs_eq; eauto.
-            exploit wf_prog_lookup; eauto. ss. clear. apply wf_expr_wf_exp.
+          - eapply Rsync1_upd; eauto. i.
+            destruct (string_dec x sp) as [->|NSP].
+            + exploit (sp_write_src p _ _ SPW SRC); [reflexivity|].
+              intros (k & [EQ|EQ]); inv EQ; eapply eval_sp_offset_match; eauto.
+            + des; clarify.
+              eapply eval_regs_eq; eauto.
+              exploit wf_prog_lookup; eauto. ss. clear. apply wf_expr_wf_exp.
           - rewrite t_update_neq; eauto. }
       * rewrite SYNC in PC. clarify.
         eapply bcc_stay; [tcomp|tcomp|].
@@ -3470,7 +3506,6 @@ Proof.
     + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI. inv MATCH.
       exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
       exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-      exploit unused_prog_lookup; try eapply UNUSED3; eauto. intros U3.
       exploit wf_prog_lookup; eauto. intros WFI. ss. des.
       eapply bcc_step with (ds_s := []) (os_s := [ODiv v1 v2])
         (ic2 := S_Running ((pc+1, x !-> res; r, m), sb, ms));
@@ -3517,7 +3552,6 @@ Proof.
       * inv MATCH.
         exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
         exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-        exploit unused_prog_lookup; try eapply UNUSED3; eauto. intros U3.
         exploit wf_prog_lookup; eauto. intros WFI. ss. des.
         exploit eval_masked_nat; try eapply H8; eauto. intros N'. ss.
         exploit Msync_nth; eauto. intros (v & NTH & VM).
@@ -3545,7 +3579,6 @@ Proof.
       * inv MATCH.
         exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
         exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-        exploit unused_prog_lookup; try eapply UNUSED3; eauto. intros U3.
         exploit wf_prog_lookup; eauto. intros WFI. ss. des.
         exploit eval_masked_nat; try eapply H8; eauto. intros N'. ss. clarify.
         eapply bcc_step with (ds_s := []) (os_s := [OLoad 0])
@@ -3556,6 +3589,7 @@ Proof.
         { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
         { eapply Rsync1_Rsync.
           - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. i. des; clarify.
+            exploit (sp_write_src p _ _ SPW SRC); [reflexivity|]. intros (k & [EQ|EQ]); inv EQ.
           - rewrite t_update_neq; eauto. }
       * rewrite SYNC in PC. clarify.
         dup REG. destruct REG0 as [REGX MSF].
@@ -3605,7 +3639,7 @@ Proof.
     eapply bcc_stay; [tcomp|tcomp|].
     econs. econs; eauto.
     + unfold pc_sync. simpl. rewrite nth_error_map. rewrite CT. destruct blk.
-      { inv WFP. rewrite Forall_forall in H0. eapply nth_error_In in CT.
+      { destruct WFP as (_ & H0 & _). rewrite Forall_forall in H0. eapply nth_error_In in CT.
         eapply H0 in CT. red in CT. des; ss. }
       simpl. eauto.
     + eapply Rsync1_Rsync.
@@ -3913,12 +3947,12 @@ Lemma uslh_safe_step_preserves_sim (p: prog) (isp: nat)
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
-  (UNUSED3: unused_prog sp p) :
+  (SPW: sp_writes_in_convention p) :
   safe_step_preserves_sim (Ls := IdealLang) (Lt := SpecLang) (hist := uslh_hist p (uslh_prog p) isp)
     p (uslh_prog p) (uslh_sim p) uslh_Tdir uslh_Tobs.
 Proof.
   intros ds h os_t s t t' SIM SAFE STEP.
-  destruct (ultimate_slh_bcc_single p s t t' ds os_t h NCT WFP UNUSED1 UNUSED2 UNUSED3 SIM STEP SAFE)
+  destruct (ultimate_slh_bcc_single p s t t' ds os_t h NCT WFP UNUSED1 UNUSED2 SPW SIM STEP SAFE)
     as (os' & ic2 & RUN & SIM' & OBS).
   exists ic2, os'. split; [exact RUN|]. split; [exact OBS|exact SIM'].
 Qed.
@@ -3935,7 +3969,7 @@ Qed.
 Lemma ultimate_slh_safe_bw_simulation (isp : nat) :
   has_safe_bw_simulation uslh_compiler (uslh_sync isp).
 Proof.
-  intros p_s p_t (-> & WFP & NCT & UNUSED1 & UNUSED2 & UNUSED3 & FST).
+  intros p_s p_t (-> & WFP & NCT & UNUSED1 & UNUSED2 & SPW & SAF & FST).
   (* Witnesses: the history tracks the target pc, ct flag and sp (starting from isp);
      the transformers translate directions/observations by the target instruction kind. *)
   exists (uslh_hist p_s (uslh_prog p_s) isp), (uslh_sim p_s), uslh_Tdir, uslh_Tobs.
@@ -3957,7 +3991,7 @@ Proof.
       (* callee = &(0,0), so the entry check keeps msf = 0. *)
       * reflexivity.
   (* The step diagram is the single-step backward compiler correctness lemma. *)
-  - exact (uslh_safe_step_preserves_sim p_s isp NCT WFP UNUSED1 UNUSED2 UNUSED3).
+  - exact (uslh_safe_step_preserves_sim p_s isp NCT WFP UNUSED1 UNUSED2 SPW).
   (* step_shape_det: the same history means the same target pc and ct flag, and a
      speculative step's numbers of directions and observations depend only on those. *)
   - intros h s1 s2 t1 t2 t1' t2' ds1 ds2 os1 os2 [H1 _] [H2 _] ST1 ST2 PRE.
@@ -4181,7 +4215,7 @@ Lemma ideal_eval_multi_exec_split {p pc r1 r2 m1 m2 sb1 sb2 ds os1 os2 c1 c2}:
   sequential_safe (L := SeqLang) p (S_Running (pc, r1, m1)) ->
   sequential_safe (L := SeqLang) p (S_Running (pc, r2, m2)) ->
   r1 ! sp = r2 ! sp ->
-  unused_prog sp p ->
+  sp_writes_in_convention p ->
   p |- <(( S_Running (pc, r1, m1, sb1, false) ))> -->i*_ ds ^^ os1 <(( c1 ))> ->
   p |- <(( S_Running (pc, r2, m2, sb2, false) ))> -->i*_ ds ^^ os2 <(( c2 ))> ->
   exists pc1' pc2' r1' r2' m1' m2' sb1' sb2' ds' os1' os2',
@@ -4202,7 +4236,7 @@ Lemma ideal_eval_multi_exec_split {p pc r1 r2 m1 m2 sb1 sb2 ds os1 os2 c1 c2}:
        )
    ).
 Proof.
-  intros Hseq_same SAFE1 SAFE2 SPEQ UNUSED Hexec1 Hexec2.
+  intros Hseq_same SAFE1 SAFE2 SPEQ SPW Hexec1 Hexec2.
   remember (S_Running (pc, r1, m1, sb1, false)) as st eqn:Est.
   revert pc r1 r2 m1 m2 sb1 sb2 os2 Hseq_same SAFE1 SAFE2 SPEQ Est Hexec2.
   induction Hexec1 as [st | st st' st'' ds1 os1a ds1' os1b STEP1 REST1 IH];
@@ -4243,7 +4277,7 @@ Proof.
       assert (LOCK: (exists pc' r1' r2' m1' m2' sb1' sb2' ms', st' = S_Running (pc', r1', m1', sb1', ms')
                        /\ st2' = S_Running (pc', r2', m2', sb2', ms') /\ r1' ! sp = r2' ! sp)
                     \/ (st' = S_Fault /\ st2' = S_Fault) \/ (st' = S_Term /\ st2' = S_Term)).
-      { clear - SPEQ UNUSED STEP1 STEP2.
+      { clear - SPEQ SPW STEP1 STEP2.
         inversion STEP1; inversion STEP2; subst; simpl in *; try congruence.
         all: clarify.
         all: try (match goal with HF: forall blk, nth_error _ _ = Some blk -> _, H: nth_error _ _ = Some ?b |- _ =>
@@ -4252,8 +4286,15 @@ Proof.
         all: try (right; right; split; reflexivity); try (right; left; split; reflexivity).
         all: left; do 8 eexists; split; [reflexivity|split; [reflexivity|] ].
         all: try rewrite !t_update_eq; try reflexivity; try assumption.
-        all: match goal with H: fetch _ _ = Some _ |- _ => pose proof (unused_prog_lookup _ _ _ _ UNUSED H) as U end.
-        all: simpl in U; des; rewrite !t_update_neq by auto; assumption. }
+        all: match goal with
+             | HF: fetch _ _ = Some (IAsgn ?y _) |- _ => destruct (string_dec y sp) as [->|NSP]
+             | HF: fetch _ _ = Some (IDiv ?y _ _) |- _ => destruct (string_dec y sp) as [->|NSP]
+             | HF: fetch _ _ = Some (ILoad ?y _) |- _ => destruct (string_dec y sp) as [->|NSP]
+             end.
+        all: try (rewrite !t_update_neq by auto; assumption).
+        all: match goal with HF: fetch _ _ = Some _ |- _ =>
+               exploit (sp_write_src _ _ _ SPW HF); [reflexivity|]; intros (k & [EQ|EQ]); inv EQ end.
+        all: rewrite !t_update_eq; simpl; rewrite SPEQ; reflexivity. }
       destruct LOCK as [ (pc' & r1' & r2' & m1' & m2' & sb1' & sb2' & ms' & -> & -> & SPEQ')
                        | [ [-> ->] | [-> ->] ] ].
       * destruct ms'.
@@ -4300,12 +4341,12 @@ Qed.
 
 Lemma ideal_misspec_unwinding {p pc r1 r2 m1 m2 sb1 sb2 ds os1 os2 c1 c2}:
   r1 ! sp = r2 ! sp ->
-  unused_prog sp p ->
+  sp_writes_in_convention p ->
   p |- <(( S_Running (pc, r1, m1, sb1, true) ))> -->i*_ ds ^^ os1 <(( c1 ))> ->
   p |- <(( S_Running (pc, r2, m2, sb2, true) ))> -->i*_ ds ^^ os2 <(( c2 ))> ->
   Utils.prefix os1 os2 \/ Utils.prefix os2 os1.
 Proof.
-  intros SPEQ UNUSED Hexec1 Hexec2.
+  intros SPEQ SPW Hexec1 Hexec2.
   remember (S_Running (pc, r1, m1, sb1, true)) as st eqn:Est.
   revert pc r1 r2 m1 m2 sb1 sb2 os2 SPEQ Est Hexec2.
   induction Hexec1 as [st | st st' st'' ds1 os1a ds1' os1b STEP1 REST1 IH];
@@ -4324,7 +4365,7 @@ Proof.
                     ((exists pc' r1' r2' m1' m2' sb1' sb2', st' = S_Running (pc', r1', m1', sb1', true)
                        /\ st2' = S_Running (pc', r2', m2', sb2', true) /\ r1' ! sp = r2' ! sp)
                     \/ (st' = S_Fault /\ st2' = S_Fault) \/ (st' = S_Term /\ st2' = S_Term))).
-      { clear - SPEQ UNUSED STEP1 STEP2.
+      { clear - SPEQ SPW STEP1 STEP2.
         inversion STEP1; inversion STEP2; subst; simpl in *; try congruence.
         all: rewrite ?SPEQ in *.
         all: clarify.
@@ -4335,8 +4376,15 @@ Proof.
         all: try (right; right; split; reflexivity); try (right; left; split; reflexivity).
         all: left; do 7 eexists; split; [reflexivity|split; [reflexivity|] ].
         all: try rewrite !t_update_eq; try reflexivity; try assumption.
-        all: match goal with H: fetch _ _ = Some _ |- _ => pose proof (unused_prog_lookup _ _ _ _ UNUSED H) as U end.
-        all: simpl in U; des; rewrite !t_update_neq by auto; assumption. }
+        all: match goal with
+             | HF: fetch _ _ = Some (IAsgn ?y _) |- _ => destruct (string_dec y sp) as [->|NSP]
+             | HF: fetch _ _ = Some (IDiv ?y _ _) |- _ => destruct (string_dec y sp) as [->|NSP]
+             | HF: fetch _ _ = Some (ILoad ?y _) |- _ => destruct (string_dec y sp) as [->|NSP]
+             end.
+        all: try (rewrite !t_update_neq by auto; assumption).
+        all: match goal with HF: fetch _ _ = Some _ |- _ =>
+               exploit (sp_write_src _ _ _ SPW HF); [reflexivity|]; intros (k & [EQ|EQ]); inv EQ end.
+        all: rewrite !t_update_eq; simpl; rewrite ?SPEQ; reflexivity. }
       destruct LOCK as [<- [ (pc' & r1' & r2' & m1' & m2' & sb1' & sb2' & -> & -> & SPEQ')
                            | [ [-> ->] | [-> ->] ] ] ].
       * destruct (IH pc' r1' r2' m1' m2' sb1' sb2' os2b SPEQ' ltac:(reflexivity) REST2) as [hp|hp];
@@ -4354,12 +4402,12 @@ Lemma ideal_eval_relative_secure: forall p pc r1 r2 m1 m2 sb1 sb2,
   sequential_safe (L := SeqLang) p (S_Running (pc, r1, m1)) ->
   sequential_safe (L := SeqLang) p (S_Running (pc, r2, m2)) ->
   r1 ! sp = r2 ! sp ->
-  unused_prog sp p ->
+  sp_writes_in_convention p ->
   ideal_same_obs p pc r1 r2 m1 m2 sb1 sb2.
 Proof.
   unfold ideal_same_obs.
-  intros p pc r1 r2 m1 m2 sb1 sb2 Hsso SAFE1 SAFE2 SPEQ UNUSED ds os1 os2 c1 c2 Hexec1 Hexec2.
-  pose proof (ideal_eval_multi_exec_split Hsso SAFE1 SAFE2 SPEQ UNUSED Hexec1 Hexec2)
+  intros p pc r1 r2 m1 m2 sb1 sb2 Hsso SAFE1 SAFE2 SPEQ SPW ds os1 os2 c1 c2 Hexec1 Hexec2.
+  pose proof (ideal_eval_multi_exec_split Hsso SAFE1 SAFE2 SPEQ SPW Hexec1 Hexec2)
     as (pc1' & pc2' & r1' & r2' & m1' & m2' & sb1' & sb2' & ds' & os1' & os2' & Hns1 & Hns2 & Hsplit).
   clear Hexec1 Hexec2.
   pose proof (multi_ideal_nonspec_seq _ _ _ _ _ _ _ _ _ _ _ Hns1) as S1.
@@ -4394,7 +4442,7 @@ Proof.
         assert (LS: Datatypes.length os1s = Datatypes.length os2s) by (eapply seq_pc_determines_obs_count; eassumption).
         destruct (Hsso' _ _ _ _ (sem_step1 (L := SeqLang) (ds := []) SS1) (sem_step1 (L := SeqLang) (ds := []) SS2)) as [hp|hp];
           [apply prefix_same_length; [exact hp|exact LS]|symmetry; apply prefix_same_length; [exact hp|symmetry; exact LS] ]. }
-      edestruct (ideal_misspec_unwinding SP'' UNUSED Hspec1 Hspec2).
+      edestruct (ideal_misspec_unwinding SP'' SPW Hspec1 Hspec2).
       * left. now do 2 apply prefix_append_front.
       * right. now do 2 apply prefix_append_front.
 Qed.
@@ -4404,20 +4452,27 @@ Lemma wf_prog_entry_fetch p l blk
   (BLK: nth_error p l = Some blk) :
   exists i, p[[(l, 0)]] = Some i.
 Proof.
-  destruct WFP as [_ WFB]. rewrite Forall_forall in WFB.
+  destruct WFP as (_ & WFB & _). rewrite Forall_forall in WFB.
   destruct (WFB _ (nth_error_In _ _ BLK)) as (NE & _ & _). red in NE.
   ss. rewrite BLK. ss. destruct (fst blk); ss; [lia|eauto].
 Qed.
 
 Lemma ideal_step_sp_N p pc r m sb ms ds os pc' r' m' sb' ms' n
-  (UNUSED: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (SP: r ! sp = N n)
   (STEP: p |- <(( S_Running (pc, r, m, sb, ms) ))> -->i_ ds ^^ os <(( S_Running (pc', r', m', sb', ms') ))>) :
   exists n', r' ! sp = N n'.
 Proof.
   inv STEP; try (exists n; assumption); try (eexists; rewrite t_update_eq; reflexivity).
-  all: exploit unused_prog_lookup; try eapply UNUSED; eauto; intros U; ss; des.
-  all: exists n; rewrite t_update_neq; auto.
+  all: match goal with
+       | HF: fetch _ _ = Some (IAsgn ?y _) |- _ => destruct (string_dec y sp) as [->|NSP]
+       | HF: fetch _ _ = Some (IDiv ?y _ _) |- _ => destruct (string_dec y sp) as [->|NSP]
+       | HF: fetch _ _ = Some (ILoad ?y _) |- _ => destruct (string_dec y sp) as [->|NSP]
+       end.
+  all: try (exists n; rewrite t_update_neq; auto; fail).
+  all: match goal with HF: fetch _ _ = Some _ |- _ =>
+         exploit (sp_write_src _ _ _ SPW HF); [reflexivity|]; intros (k & [EQ|EQ]); inv EQ end.
+  all: rewrite t_update_eq; simpl; rewrite SP; eexists; reflexivity.
 Qed.
 
 Lemma ideal_step_misspec_fetch p pc r m sb ms ds os pc' r' m' sb'
@@ -4468,7 +4523,7 @@ Qed.
 
 Lemma ideal_safe_inv_step p st ds os st'
   (WFP: wf_prog p)
-  (UNUSED: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (INV: ideal_safe_inv p st)
   (STEP: p |- <(( st ))> -->i_ ds ^^ os <(( st' ))>) :
   ideal_safe_inv p st'.
@@ -4485,13 +4540,13 @@ Qed.
 
 Lemma ideal_safe_inv_sem p st ds os st'
   (WFP: wf_prog p)
-  (UNUSED: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (INV: ideal_safe_inv p st)
   (RUN: p |- <(( st ))> -->i*_ ds ^^ os <(( st' ))>) :
   ideal_safe_inv p st'.
 Proof.
   revert INV. induction RUN; intros INV; [exact INV|].
-  apply IHRUN. eapply ideal_safe_inv_step; [exact WFP|exact UNUSED|exact INV|exact H].
+  apply IHRUN. eapply ideal_safe_inv_step; [exact WFP|exact SPW|exact INV|exact H].
 Qed.
 
 Lemma ideal_safe_inv_safe p st
@@ -4511,7 +4566,7 @@ Lemma seq_safe_ideal_safe p pc r m sb n
   (WFP: wf_prog p)
   (NCT: no_ct_prog p)
   (FST: first_blk_call p)
-  (UNUSED: unused_prog sp p)
+  (SPW: sp_writes_in_convention p)
   (SP: r ! sp = N n)
   (SAFE: sequential_safe (L := SeqLang) p (S_Running (pc, r, m))) :
   sequential_safe (L := IdealLang) p (S_Running (pc, r, m, sb, false)).
@@ -4536,12 +4591,12 @@ Proof.
   simpl in SP1, SP2.
   eapply (obs_eq_safe_bw_relsec (Ls := IdealLang) (Lt := SpecLang) (p_s := p) (p_t := uslh_prog p) (inp1 := (r1, m1)) (inp2 := (r2, m2))
             (ultimate_slh_safe_bw_simulation initial_sp)); [| | |exact SYNC1|exact SYNC2|exact COMP];
-  destruct COMP as (COMP & WFP & NCT & UNUSED1 & UNUSED2 & UNUSED3 & FST).
-  - exact (seq_safe_ideal_safe p (0, 0) r1 m1 (mirror_mem m1) initial_sp WFP NCT FST UNUSED3 SP1 SAFE1).
-  - exact (seq_safe_ideal_safe p (0, 0) r2 m2 (mirror_mem m2) initial_sp WFP NCT FST UNUSED3 SP2 SAFE2).
+  destruct COMP as (COMP & WFP & NCT & UNUSED1 & UNUSED2 & SPW & SAF & FST).
+  - exact (seq_safe_ideal_safe p (0, 0) r1 m1 (mirror_mem m1) initial_sp WFP NCT FST SPW SP1 SAFE1).
+  - exact (seq_safe_ideal_safe p (0, 0) r2 m2 (mirror_mem m2) initial_sp WFP NCT FST SPW SP2 SAFE2).
   - intros ds os1 os2 c1 c2 RUN1 RUN2.
     eapply (ideal_eval_relative_secure p (0, 0) r1 r2 m1 m2 (mirror_mem m1) (mirror_mem m2));
-      [|exact SAFE1|exact SAFE2|congruence|exact UNUSED3|exact RUN1|exact RUN2].
+      [|exact SAFE1|exact SAFE2|congruence|exact SPW|exact RUN1|exact RUN2].
     intros os1' os2' c1' c2' S1 S2. exact (SAME [] os1' os2' c1' c2' S1 S2).
 Qed.
 
@@ -4680,13 +4735,18 @@ Lemma spectre11_compile :
   uslh_full_compiler spectre11_prog (uslh_prog spectre11_prog).
 Proof.
   exists spectre11_prog; [reflexivity|].
-  unfold uslh_compiler. splits; [reflexivity| | | | | |ss].
-  - unfold wf_prog, nonempty_program. split; [ss; lia|].
-    repeat econs; unfold nonempty_block, last_inst_terminator, wf_lbl; ss; lia.
+  assert (UNUSED: unused_prog sp spectre11_prog)
+    by (unfold unused_prog; simpl; repeat econs; simpl; discriminate).
+  unfold uslh_compiler. splits; [reflexivity| | | | | | |ss].
+  - unfold wf_prog, nonempty_program. splits; [ss; lia| |].
+    + repeat econs; unfold nonempty_block, last_inst_terminator, wf_lbl; ss; lia.
+    + simpl. repeat (apply Forall_cons; [left; unfold unused_prog; simpl; repeat econs; simpl; discriminate|]).
+      apply Forall_nil.
   - repeat econs.
   - repeat econs; ss.
   - repeat econs; ss.
-  - repeat econs; ss.
+  - apply unused_sp_writes_in_convention. exact UNUSED.
+  - unfold stack_accesses_in_frame. simpl. repeat econs.
 Qed.
 
 Lemma spectre11_sync s :
