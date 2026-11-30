@@ -673,9 +673,74 @@ Definition wf_block (p: prog) (blk : (list inst * bool)) : Prop :=
 Definition nonempty_program (p: prog) : Prop :=
   0 < Datatypes.length p.
 
-Definition wf_prog (p: prog) : Prop :=
-  nonempty_program p /\ Forall (wf_block p) p.
+Definition wf_proc_calling_convention (p: prog) (proc: prog) : Prop :=
+  (* sp might be unused in the procedure *)
+  unused_prog sp proc \/ 
+    match proc, rev proc with
+    (* a procedure's entry block starts with [proc_prologue] *)
+    (* a procedure ends with the [proc_epilogue] *)
+    | prologue :: _, epilogue :: _ => 
+      let '(pblk, pflag) := prologue in
+      let '(eblk, eflag) := epilogue in
+      match pblk, rev eblk with
+      | <{{ sp := $sp + #poff }}> :: _, 
+        <{{ ret }}> :: <{{ sp := $sp - #eoff }}> :: _ => 
+          pflag = true /\ eoff = poff
+      | <{{ sp := $sp + #poff }}> :: _,
+        <{{ exit }}> :: <{{ sp := $sp - #eoff }}> :: _ => 
+          pflag = true /\ eoff = poff
+      | _, _ => False
+      end
+    | _, _ => False
+    end.
 
+Definition wf_prog (p: prog) : Prop :=
+  nonempty_program p /\ Forall (wf_block p) p /\ Forall (wf_proc_calling_convention p) (group_by_proc p).
+
+Definition writes_reg (x: string) (i: inst) : Prop :=
+  match i with
+  | IAsgn y _ | IDiv y _ _ | ILoad y _ => y = x
+  | _ => False
+  end.
+
+Definition sp_writes_in_convention (p: prog) : Prop :=
+  Forall (fun proc =>
+            forall n i, nth_error (proc_insts proc) n = Some i -> writes_reg sp i ->
+              exists k, (n = 0 /\ i = <{{ sp := $sp + #k }}>)
+                     \/ (S (S n) = Datatypes.length (proc_insts proc) /\ i = <{{ sp := $sp - #k }}>))
+         (group_by_proc p).
+
+Lemma sp_writes_only_in_convention : forall p,
+  sp_writes_in_convention p -> 
+  Forall (wf_proc_calling_convention p) (group_by_proc p) ->
+  forall proc i n, 
+    let insts := proc_insts proc in 
+    In proc (group_by_proc p) ->
+    In i insts ->
+    writes_reg sp i ->
+    nth_error insts n = Some i ->
+    n = 0 \/ S (S n) = Datatypes.length insts.
+Proof.
+  intros p SPW _ proc i n insts IN _ WR NTH.
+  unfold sp_writes_in_convention in SPW. rewrite Forall_forall in SPW.
+  destruct (SPW proc IN n i NTH WR) as (k & [(-> & _) | (LEN & _)]); auto.
+Qed.
+
+(* YF: TODO change this: use a predicate closer to actual compilers, with something similar to static links *)
+(* Currently any address before the current frame is allowed *)
+Definition frame_access_ok (n: nat) (i: inst) : Prop :=
+  match i with
+  | ILoad _ a | IStore a _ => ~ e_unused sp a -> exists k, a = <{ $sp - #k }> /\ k <> n
+  | _ => True
+  end.
+
+Definition stack_accesses_in_frame (p: prog) : Prop :=
+  Forall (fun proc =>
+            match proc with
+            | (<{{ sp := $sp + #n }}> :: _, _) :: _ =>
+                Forall (fun blk => Forall (frame_access_ok n) (fst blk)) proc
+            | _ => True
+            end) (group_by_proc p).
 
 Lemma wf_ds_app p ds1 ds2
     (WF: wf_ds' p (ds1 ++ ds2)) :
@@ -815,7 +880,8 @@ Definition uslh_compiler : SimDiagrams.compiler (Ls := IdealLang) (Lt := SpecLan
     /\ no_ct_prog p_s
     /\ unused_prog msf p_s
     /\ unused_prog callee p_s
-    /\ unused_prog sp p_s
+    /\ sp_writes_in_convention p_s
+    /\ stack_accesses_in_frame p_s
     /\ first_blk_call p_s.
 
 Definition ideal_compiler : compiler (Ls := SeqLang) (Lt := IdealLang) := fun p_s p_t =>
@@ -875,6 +941,10 @@ Definition tctrl_step (h: option uslh_hstate) (ds: dirs) (os: obs) : option uslh
         | Some IRet, [DRet (Some pc'')], [ORet _ n] => Some (hs_set h pc'' false (N (n - 1)))
         | Some IRet, [DRet None], [ORet pc' n] => Some (hs_set h pc' false (N (n - 1)))
         | Some IExit, _, _ => None
+        | Some (IAsgn x e), _, _ =>
+            Some (hs_set h (hs_tpc h + 1) false
+                    (* We only allow changing the sp by a constant offset, using only sp itself: sp := sp + n, sp := sp - n *)
+                    (if String.eqb x sp then eval (sp !-> hs_sp h; reg_init) e else hs_sp h))
         | Some _, _, _ => Some (hs_set h (hs_tpc h + 1) false (hs_sp h))
         | None, _, _ => None
         end
