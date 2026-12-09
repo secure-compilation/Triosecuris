@@ -1213,8 +1213,6 @@ Variant match_simple_inst_uslh : inst -> inst -> Prop :=
   match_simple_inst_uslh (IDiv x e1 e2) (IDiv x e1' e2')
 | uslh_exit :
   match_simple_inst_uslh IExit IExit
-(*| uslh_peek x:*)
-  (*match_simple_inst_uslh (IPeek x) (IPeek x)*)
 .
 
 Definition _branch_in_block (blk: list inst) : nat :=

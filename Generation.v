@@ -902,7 +902,6 @@ Definition vars_inst (i: inst) : list string :=
   | IStore e1 e2 => vars_exp e1 ++ vars_exp e2
   | ICall e => vars_exp e
   | IDiv x e1 e2 => x :: (vars_exp e1 ++ vars_exp e2)
-  (*| IPeek _ => [] [> We don't want to generate peek for the source code. <]*)
   end.
 
 Fixpoint vars_blk (blk: list inst) : list string :=

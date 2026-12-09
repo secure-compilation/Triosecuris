@@ -73,7 +73,6 @@ Definition show_layout (m : mem) : string :=
          | IStore a e => "store[" ++ show a ++ "] <- " ++ show e
          | ICall e => "call " ++ show e
          | ICTarget => "ctarget"
-         (*| IPeek x => x ++ " <- peek"*)
          | IRet => "ret"
          | IExit => "exit"
          end)%string

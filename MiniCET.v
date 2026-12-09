@@ -202,7 +202,6 @@ Inductive inst : Type :=
   | IStore (a : exp) (e : exp)
   | ICall (fp:exp)
   | ICTarget
-  (*| IPeek (x : string)*)
   | IRet
   | IExit.
 
@@ -239,10 +238,6 @@ Notation "'call' e" :=
     (in custom com at level 89, e custom com at level 99) : com_scope.
 Notation "'ctarget'"  :=
   ICTarget (in custom com at level 0) : com_scope.
-(*Notation "x '<-' 'peek'" :=*)
-  (*(IPeek x)*)
-    (*(in custom com at level 0, x constr at level 0,*)
-      (*no associativity) : com_scope.*)
 Notation "'ret'"  :=
   IRet (in custom com at level 0) : com_scope.
 Notation "'exit'"  :=
