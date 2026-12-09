@@ -75,14 +75,15 @@ Definition eval_binop_nat_wraparound (o:binop) (n1 n2 : nat) (max_in_domain: nat
   | BinImpl => bool_to_nat (negb (not_zero n1) || not_zero n2)
   end.
 
-Inductive exp : Type :=
+Inductive operand : Type :=
   | ANum (n : nat)
   | AId (x : string)
-  | ABin (o : binop) (e1 e2 : exp)
-  | ACTIf (b : exp) (e1 e2 : exp)
   | FPtr (l : cptr).
 
-
+Inductive exp : Type :=
+  | AOp (a : operand)
+  | ABin (o : binop) (a1 a2 : operand)
+  | ACTIf (b a1 a2 : operand).
 
 Definition APlus := ABin BinPlus.
 Definition AMinus := ABin BinMinus.
@@ -92,17 +93,13 @@ Definition BFalse := ANum 0.
 Definition BAnd := ABin BinAnd.
 Definition BImpl := ABin BinImpl.
 Definition BNot b := BImpl b BFalse.
-Definition BOr e1 e2 := BImpl (BNot e1) e2.
 Definition BEq := ABin BinEq.
-Definition BNeq e1 e2 := BNot (BEq e1 e2).
 Definition BLe := ABin BinLe.
-Definition BGt e1 e2 := BNot (BLe e1 e2).
-Definition BLt e1 e2 := BGt e2 e1.
 
 Hint Unfold eval_binop_nat : core.
 Hint Unfold APlus AMinus AMult : core.
 Hint Unfold BTrue BFalse : core.
-Hint Unfold BAnd BImpl BNot BOr BEq BNeq BLe BGt BLt : core.
+Hint Unfold BAnd BImpl BNot BEq BLe : core.
 
 
 Definition U : string := "U".
@@ -117,9 +114,11 @@ Definition AP : string := "AP".
 Definition AS : string := "AS".
 Definition msf : string := "msf".
 Definition callee : string := "callee".
+Definition mask : string := "mask".
 
-Coercion AId : string >-> exp.
-Coercion ANum : nat >-> exp.
+Coercion AId : string >-> operand.
+Coercion ANum : nat >-> operand.
+Coercion AOp : operand >-> exp.
 
 Notation "<{ e }>" := e (at level 0, e custom com at level 99) : com_scope.
 Notation "( x )" := x (in custom com, x at level 99) : com_scope.
@@ -139,10 +138,7 @@ Notation "'true'"  := (ANum 1) (in custom com at level 0, only parsing).
 Notation "'false'" := false (at level 1).
 Notation "'false'" := (ANum 0) (in custom com at level 0, only parsing).
 Notation "x <= y"  := (ABin BinLe x y) (in custom com at level 70, no associativity).
-Notation "x > y"   := (ABin BinImpl (ABin BinLe x y) (ANum 0)) (in custom com at level 70, no associativity).
-Notation "x < y"   := (ABin BinImpl (ABin BinLe y x) (ANum 0)) (in custom com at level 70, no associativity).
 Notation "x = y"   := (ABin BinEq x y) (in custom com at level 70, no associativity).
-Notation "x <> y"  := (ABin BinImpl (ABin BinEq x y) (ANum 0)) (in custom com at level 70, no associativity).
 Notation "x && y"  := (ABin BinAnd x y) (in custom com at level 80, left associativity).
 Notation "'~' b"   := (ABin BinImpl b (ANum 0)) (in custom com at level 75, right associativity).
 
@@ -192,15 +188,16 @@ Definition eval_binop (o:binop) (v1 v2 : val) : val :=
   | _, _ => UV
   end.
 
+(* For load and stores, we allow the index to be an expression of the form "base +/- offset" *)
 Inductive inst : Type :=
   | ISkip
   | IAsgn (x : string) (e : exp)
-  | IDiv (x : string) (e1 : exp) (e2: exp)
-  | IBranch (e : exp) (l : nat)
+  | IDiv (x : string) (a1 a2 : operand)
+  | IBranch (a : operand) (l : nat)
   | IJump (l : nat)
-  | ILoad (x : string) (a : exp)
-  | IStore (a : exp) (e : exp)
-  | ICall (fp:exp)
+  | ILoad (x : string) (e : exp)
+  | IStore (e : exp) (a : operand)
+  | ICall (fp : operand)
   | ICTarget
   | IRet
   | IExit.
@@ -258,13 +255,14 @@ Check <{ 2 = 1 }>.
 Check <{{ Z := X }}>.
 Check <{{ Z := X + 3 }}>.
 Check <{{ Z <- div X, 2 }}>.
-Check <{ true && ~(false && true) }>.
+Check <{ true && false }>.
+Check <{ ~ X }>.
 Check <{{ call 0 }}>.
 Check <{{ ctarget }}>.
 Check <{{ ret }}>.
 Check <{{ branch 42 to 42 }}>.
 Check <{{X<-load[8]}}>.
-Check <{{store[X + Y]<- (Y + 42)}}>.
+Check <{{store[X + Y]<- Y}}>.
 
 
 Record mem := mkMem {
@@ -552,42 +550,38 @@ Qed.
 Definition unmasked_addr (e: exp) : bool :=
   match e with
   (* #_ is some constant *)
-  | <{ ($sp - #_) + #_ }> | <{ ($sp - #_) - #_ }> | <{ $sp - #_ }> | <{ $sp + #_ }> | <{ $sp }> => true
+  | <{ $sp - #_ }> | <{ $sp + #_ }> | AOp <{ $sp }> => true
   | _ => false
   end.
 
 Definition uslh_inst (i: inst) (l: nat) (o: nat) : M (list inst) :=
   match i with
   | <{{ctarget}}> => ret [<{{skip}}>]
-  | <{{x<-div e1,e2}}> => 
-      let e1' := <{ (msf=1) ? 0 : e1 }> in
-      let e2' := <{ (msf=1) ? 0 : e2}> in (*JB: Is masking to 0 fine here? *)
-      ret [<{{x<-div e1', e2'}}>]
+  | <{{x<-div a1,a2}}> =>
+      ret <{{ i[mask := msf ? 0 : a2; x := msf ? 0 : a1; x <- div x, mask] }}>
   | <{{x<-load[e]}}> =>
-      let e' := <{ (msf=1) ? 0 : e }> in
-      ret [<{{x<-load[e']}}>]
-  | <{{store[e] <- e1}}> =>
-      let e' := <{ (msf=1) ? 0 : e }> in
-      ret [<{{store[e'] <- e1}}>]
-  | <{{branch e to l}}> =>
-      let e' := <{ (msf=1) ? 0 : e }> in
-      l' <- add_block_M <{{ i[(msf := ((~e') ? 1 : msf)); jump l] }}>;;
-      ret <{{ i[branch e' to l'; (msf := (e' ? 1 : msf))] }}>
-  | <{{call e}}> =>
-      let e' := <{ (msf=1) ? &(0,0) : e }> in
-      let e'' := <{ callee = &((l, o + 2)) }> in
-      ret <{{ i[callee:=e'; call e'; (msf := (e'' ? msf : 1))] }}>
+      ret <{{ i[mask := e; mask := msf ? 0 : mask; x <- load[mask] ] }}>
+  | <{{store[e] <- a}}> =>
+      ret <{{ i[mask := e; mask := msf ? 0 : mask; store[mask] <- a] }}>
+  | <{{branch a to l}}> =>
+      l' <- add_block_M <{{ i[msf := mask ? msf : 1; jump l] }}>;;
+      ret <{{ i[mask := msf ? 0 : a; branch mask to l'; msf := mask ? 1 : msf] }}>
+  | <{{call a}}> =>
+      ret <{{ i[callee := msf ? &(0,0) : a; call callee;
+                mask := callee = &((l, o + 2)); msf := mask ? msf : 1] }}>
   | <{{ret}}> =>
-      ret <{{ i[callee <- load[sp]; store[sp] <- (msf=1) ? &(0,0) : callee; callee <- load[sp]; ret] }}>
+      ret <{{ i[callee <- load[sp]; mask := msf ? &(0,0) : callee; store[sp] <- mask;
+                callee <- load[sp]; ret] }}>
   | _ => ret [i]
   end.
 
 Definition uslh_inst_sz (i: inst) : nat :=
   match i with
-  | <{{branch _ to _}}> => 2
-  | <{{call _}}> => 3
-  (* [callee <- load[sp]; store[sp] <- ...; callee <- load[sp]; ret] *)
-  | <{{ret}}> => 4
+  | <{{_ <- div _, _}}> | <{{_ <- load[_]}}> | <{{store[_] <- _}}> => 3
+  | <{{branch _ to _}}> => 3
+  | <{{call _}}> => 4
+  (* [callee <- load[sp]; mask := ...; store[sp] <- mask; callee <- load[sp]; ret] *)
+  | <{{ret}}> => 5
   | _ => 1
   end.
 
@@ -598,14 +592,14 @@ Fixpoint _offset_uslh (bl: list inst) (s: nat) : list nat :=
   end.
 
 Definition add_index_uslh (bl: list inst) (is_proc: bool) : list (nat * inst) :=
-  combine (_offset_uslh bl (if is_proc then 2 else 0)) bl.
+  combine (_offset_uslh bl (if is_proc then 3 else 0)) bl.
 
 Definition uslh_blk (nblk: nat * (list inst * bool)) : M (list inst * bool) :=
   let '(l, (bl, is_proc)) := nblk in
   let pcs := add_index_uslh bl is_proc in
   bl' <- concatM (mapM (fun '(o, i) => uslh_inst i l o) pcs);;
   if is_proc then
-    ret (<{{ i[ctarget; msf := (callee = &(l,0)) ? msf : 1] }}> ++ bl', true)
+    ret (<{{ i[ctarget; mask := callee = &(l,0); msf := mask ? msf : 1] }}> ++ bl', true)
   else
     ret (bl', false).
 
@@ -697,21 +691,27 @@ Definition wf_label (p:prog) (is_proc:bool) (l:nat) : bool :=
   | None => false
   end.
 
-Fixpoint wf_exp (p:prog) (e : exp) : bool :=
-  match e with
+Definition wf_operand (p:prog) (a : operand) : bool :=
+  match a with
   | ANum _ | AId _ => true
-  | ABin _ e1 e2 => wf_exp p e1 && wf_exp p e2
-  | <{b ? e1 : e2}> => wf_exp p b && wf_exp p e1 && wf_exp p e2
   | <{&l}> => (snd l =? 0) && wf_label p true (fst l)
+  end.
+
+Definition wf_exp (p:prog) (e : exp) : bool :=
+  match e with
+  | AOp a => wf_operand p a
+  | ABin _ a1 a2 => wf_operand p a1 && wf_operand p a2
+  | <{b ? a1 : a2}> => wf_operand p b && wf_operand p a1 && wf_operand p a2
   end.
 
 Definition wf_inst (p:prog) (i : inst) : bool :=
   match i with
   | <{{skip}}> | <{{ctarget}}> | <{{ret}}> | <{{exit}}> => true
-  | <{{_:=e}}> | <{{_<-load[e]}}> | <{{call e}}> => wf_exp p e
-  | <{{_<-div e1, e2}}> => wf_exp p e1 && wf_exp p e2
-  | <{{store[e]<-e'}}> => wf_exp p e && wf_exp p e'
-  | <{{branch e to l}}> => wf_exp p e && wf_label p false l
+  | <{{_:=e}}> | <{{_<-load[e]}}> => wf_exp p e
+  | <{{call a}}> => wf_operand p a
+  | <{{_<-div a1, a2}}> => wf_operand p a1 && wf_operand p a2
+  | <{{store[e]<-a}}> => wf_exp p e && wf_operand p a
+  | <{{branch a to l}}> => wf_operand p a && wf_label p false l
   | <{{jump l}}> => wf_label p false l
   end.
 
@@ -813,24 +813,28 @@ Definition wf_dirs (pc: cptr) (p: prog) (ds: dirs) : bool :=
 
 Definition nonempty_mem (m : mem) : Prop := (0 < Datatypes.length m.(memory))%nat.
 
-Fixpoint e_unused (x:string) (e:exp) : Prop :=
+Definition o_unused (x:string) (a:operand) : Prop :=
+  match a with
+  | AId y => y <> x
+  | _ => True
+  end.
+
+Definition e_unused (x:string) (e:exp) : Prop :=
   match e with
-  | ANum n      => True
-  | AId y       => y <> x
-  | FPtr _      => True
-  | ACTIf e1 e2 e3 => e_unused x e1 /\ e_unused x e2 /\ e_unused x e3
-  | ABin _ e1 e2 => e_unused x e1 /\ e_unused x e2
+  | AOp a => o_unused x a
+  | ABin _ a1 a2 => o_unused x a1 /\ o_unused x a2
+  | ACTIf b a1 a2 => o_unused x b /\ o_unused x a1 /\ o_unused x a2
   end.
 
 Definition i_unused (x:string) (i:inst) : Prop :=
   match i with
   | <{{skip}}> | <{{jump _}}> | <{{ret}}> | <{{ctarget}}> | <{{exit}}> => True
   | <{{y := e}}> => y <> x /\ e_unused x e
-  | <{{branch e to l}}> => e_unused x e
-  | <{{y <- load[i]}}> => y <> x /\ e_unused x i
-  | <{{store[i] <- e}}> => e_unused x i /\ e_unused x e
-  | <{{y <- div e1, e2}}> => y <> x /\ e_unused x e1 /\ e_unused x e2
-  | <{{call e}}> => e_unused x e
+  | <{{branch a to l}}> => o_unused x a
+  | <{{y <- load[e]}}> => y <> x /\ e_unused x e
+  | <{{store[e] <- a}}> => e_unused x e /\ o_unused x a
+  | <{{y <- div a1, a2}}> => y <> x /\ o_unused x a1 /\ o_unused x a2
+  | <{{call a}}> => o_unused x a
   end.
 
 Definition b_unused (x: string) (blk: list inst) : Prop :=
@@ -905,17 +909,22 @@ Definition cfg : Type := ((cptr*reg)*mem).
 Definition spec_cfg : Type := (((cfg * spec_mem)) * bool) * bool.
 Definition ideal_cfg : Type := cfg * spec_mem * bool.
 
-Fixpoint eval (st : reg) (e: exp) : val :=
-  match e with
+Definition eval_op (st : reg) (a: operand) : val :=
+  match a with
   | ANum n => N n
   | AId x => M.t_apply st x
-  | ABin b e1 e2 => eval_binop b (eval st e1) (eval st e2)
-  | <{b ? e1 : e2}> =>
-      match to_nat (eval st b) with
-      | Some n1 => if not_zero n1 then eval st e1 else eval st e2
+  | <{&l}> => FP l
+  end.
+
+Definition eval (st : reg) (e: exp) : val :=
+  match e with
+  | AOp a => eval_op st a
+  | ABin b a1 a2 => eval_binop b (eval_op st a1) (eval_op st a2)
+  | <{b ? a1 : a2}> =>
+      match to_nat (eval_op st b) with
+      | Some n1 => if not_zero n1 then eval_op st a1 else eval_op st a2
       | None => UV
       end
-  | <{&l}> => FP l
   end.
 
 
