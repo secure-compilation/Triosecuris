@@ -57,17 +57,22 @@ Definition smem_of_mem (m : mem) : spec_mem :=
   fold_left (fun sb '(n, v) => match v with UV => sb | _ => (n !-> v; sb) end)
     (add_index m.(memory)) ismem.
 
-Fixpoint eval (st : reg) (e: exp) : val :=
-  match e with
+Definition eval_op (st : reg) (a: operand) : val :=
+  match a with
   | ANum n => N n
   | AId x => M.t_apply st x
-  | ABin b e1 e2 => eval_binop b (eval st e1) (eval st e2)
-  | <{b ? e1 : e2}> =>
-      match to_nat (eval st b) with
-      | Some n1 => if not_zero n1 then eval st e1 else eval st e2
+  | <{&l}> => C.eval_fptr l
+  end.
+
+Definition eval (st : reg) (e: exp) : val :=
+  match e with
+  | AOp a => eval_op st a
+  | ABin b a1 a2 => eval_binop b (eval_op st a1) (eval_op st a2)
+  | <{b ? a1 : a2}> =>
+      match to_nat (eval_op st b) with
+      | Some n1 => if not_zero n1 then eval_op st a1 else eval_op st a2
       | None => UV
       end
-  | <{&l}> => C.eval_fptr l
   end.
 
 Definition ret_addr (r : reg) (m : mem) : option pc :=
@@ -336,24 +341,22 @@ Definition ideal_step (p: prog) (sic: state ideal_cfg) (ds: dirs): (state ideal_
       | Some <{{x<-load[e]}}> =>
         or_undef_ds ds (
           (*! *)
-          (* Don't mask loads from unmasked addresses (in particular, from stack) *)
-          let i := if ms && negb (unmasked_addr e) then (ANum 0) else e in
+          let i := if ms then AOp (ANum 0) else e in
           (*!! ideal-load-no-mask *)
           (*! let i := e in *)
-          (*!! ideal-load-masks-spill-slot *)
-          (*! let i := if ms then (ANum 0) else e in *)
+          (*!! ideal-load-no-mask-spill-slot *)
+          (*! let i := if ms && negb (unmasked_addr e) then AOp (ANum 0) else e in *)
           n <- to_nat (eval r i);;
           v <- (if ms then Some (smem ! n) else nth_error m.(memory) n);;
           ret (S_Running ((pc+1, (x !-> v; r), m), smem, ms), ds, [OLoad n]))
       | Some <{{store[e]<-e'}}> =>
         or_undef_ds ds (
-          (* same exception as the load above *)
           (*! *)
-          let i := if ms && negb (unmasked_addr e) then (ANum 0) else e in
+          let i := if ms then AOp (ANum 0) else e in
           (*!! ideal-store-no-mask *)
           (*! let i := e in *)
-          (*!! ideal-store-masks-spill-slot *)
-          (*! let i := if ms then (ANum 0) else e in *)
+          (*!! ideal-store-no-mask-spill-slot *)
+          (*! let i := if ms && negb (unmasked_addr e) then AOp (ANum 0) else e in *)
           n <- to_nat (eval r i);;
           let v := eval r e' in
           let m' := if ms then m else upd_mem n m v in

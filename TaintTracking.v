@@ -84,13 +84,18 @@ Definition interpreter: Type := evaluator unit.
       )
   }.
 
-Fixpoint _calc_taint_exp (e: exp) (tr: treg) : taint :=
-  match e with
+Definition _calc_taint_op (a: operand) (tr: treg) : taint :=
+  match a with
   | ANum _ | FPtr _ => []
   | AId x => t_apply tr x
-  | ABin _ e1 e2 => join_taints (_calc_taint_exp e1 tr) (_calc_taint_exp e2 tr)
-  | ACTIf e1 e2 e3 => join_taints (_calc_taint_exp e1 tr)
-                                 (join_taints (_calc_taint_exp e2 tr) (_calc_taint_exp e3 tr))
+  end.
+
+Definition _calc_taint_exp (e: exp) (tr: treg) : taint :=
+  match e with
+  | AOp a => _calc_taint_op a tr
+  | ABin _ a1 a2 => join_taints (_calc_taint_op a1 tr) (_calc_taint_op a2 tr)
+  | ACTIf a1 a2 a3 => join_taints (_calc_taint_op a1 tr)
+                                 (join_taints (_calc_taint_op a2 tr) (_calc_taint_op a3 tr))
   end.
 
 Variant taint_ctx :=
