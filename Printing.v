@@ -45,19 +45,26 @@ Definition show_layout (m : mem) : string :=
       end
   }.
 
-#[export] Instance showExp : Show exp :=
-  {show := 
-    (let fix showExpRec (e : exp) : string :=
-       match e with
+#[export] Instance showOperand : Show operand :=
+  {show :=
+    (fun a =>
+       match a with
        | ANum n => show n
        | AId x => x
-       | ABin o e1 e2 => 
-           "(" ++ showExpRec e1 ++ " " ++ show o ++ " " ++ showExpRec e2 ++ ")"
-       | ACTIf b e1 e2 =>
-           "(" ++ showExpRec b ++ " ? " ++ showExpRec e1 ++ " : " ++ showExpRec e2 ++ ")"
        | FPtr l => "&" ++ show l
-       end
-     in showExpRec)%string
+       end)%string
+  }.
+
+#[export] Instance showExp : Show exp :=
+  {show :=
+    (fun e =>
+       match e with
+       | AOp a => show a
+       | ABin o a1 a2 =>
+           "(" ++ show a1 ++ " " ++ show o ++ " " ++ show a2 ++ ")"
+       | ACTIf b a1 a2 =>
+           "(" ++ show b ++ " ? " ++ show a1 ++ " : " ++ show a2 ++ ")"
+       end)%string
   }.
 
 #[export] Instance showInst : Show inst :=

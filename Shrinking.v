@@ -61,5 +61,6 @@ Eval compute in (shrink "X5")%string.
 Eval compute in (shrink "X0")%string.
 
 Derive Shrink for binop.
+Derive Shrink for operand.
 Derive Shrink for exp.
 Derive Shrink for inst.

@@ -250,6 +250,7 @@ Notation " 'oneOf' ( x ;;; y ;;; l ) " :=
   (oneOf_ x (cons x (cons y l)))  (at level 1, no associativity) : qc_scope.
 
 Derive Arbitrary for binop.
+Derive Arbitrary for operand.
 Derive Arbitrary for exp.
 Derive Arbitrary for inst.
 
@@ -272,14 +273,18 @@ Definition ty_eqb (x y: ty) := match x, y with
                                | _, _ => false
                                end.
 
-Fixpoint ty_of_exp (c : rctx) (e : exp) : ty :=
-  match e with
+Definition ty_of_operand (c : rctx) (a : operand) : ty :=
+  match a with
   | ANum _ => TNum
   | AId x => c ! x
-  | ABin _ _ _ => TNum
-
-  | ACTIf _ _ x => ty_of_exp c x
   | FPtr _ => TPtr
+  end.
+
+Definition ty_of_exp (c : rctx) (e : exp) : ty :=
+  match e with
+  | AOp a => ty_of_operand c a
+  | ABin _ _ _ => TNum
+  | ACTIf _ _ a => ty_of_operand c a
 end.
 
 Definition filter_vars_by_ty (t: ty) (c: rctx) : list string :=
@@ -350,7 +355,7 @@ Fixpoint remove_dupes {a:Type} (eqb:a->a->bool) (t : list a) : list a :=
                 ret (t :: tm) }.
 
 
-Definition gen_exp_leaf_wt (t: ty) (c: rctx) (pst: list nat) : G exp :=
+Definition gen_exp_leaf_wt (t: ty) (c: rctx) (pst: list nat) : G operand :=
   match t with
   | TNum =>
       oneOf (liftM ANum arbitrary ;;;
@@ -364,41 +369,43 @@ Definition gen_exp_leaf_wt (t: ty) (c: rctx) (pst: list nat) : G exp :=
                   [liftM AId (elems_ "X0"%string ptrs)] ) )
   end.
 
-Fixpoint gen_exp_no_ptr_wt (sz : nat) (c : rctx) (pst: list nat) : G exp :=
+Definition gen_exp_no_ptr_wt (sz : nat) (c : rctx) (pst: list nat) : G exp :=
   match sz with
-  | O => gen_exp_leaf_wt TNum c []
-  | S sz' =>
-      freq [ (2, gen_exp_leaf_wt TNum c []);
+  | O => liftM AOp (gen_exp_leaf_wt TNum c [])
+  | S _ =>
+      freq [ (2, liftM AOp (gen_exp_leaf_wt TNum c []));
              (sz, eitherOf
-                    (liftM3 ABin arbitrary (gen_exp_no_ptr_wt sz' c pst) (gen_exp_no_ptr_wt sz' c pst))
+                    (liftM3 ABin arbitrary (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt TNum c pst))
                     (liftM2 (ABin BinEq) (gen_exp_leaf_wt TPtr c pst)  (gen_exp_leaf_wt TPtr c pst)));
-             (sz, liftM3 ACTIf (gen_exp_no_ptr_wt sz' c pst) (gen_exp_no_ptr_wt sz' c pst) (gen_exp_no_ptr_wt sz' c pst))
-          ]
-  end
-with gen_exp_ptr_wt (sz : nat) (c : rctx) (pst: list nat) : G exp :=
-  match sz with
-  | O => gen_exp_leaf_wt TPtr c pst
-  | S sz' =>
-      freq [ (2, gen_exp_leaf_wt TPtr c pst);
-             (sz, liftM3 ACTIf (gen_exp_no_ptr_wt sz' c pst) (gen_exp_ptr_wt sz' c pst) (gen_exp_ptr_wt sz' c pst))
+             (sz, liftM3 ACTIf (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt TNum c pst))
           ]
   end.
 
-Fixpoint gen_exp_wt (sz: nat) (c: rctx) (pst: list nat) : G exp :=
+Definition gen_exp_ptr_wt (sz : nat) (c : rctx) (pst: list nat) : G exp :=
+  match sz with
+  | O => liftM AOp (gen_exp_leaf_wt TPtr c pst)
+  | S _ =>
+      freq [ (2, liftM AOp (gen_exp_leaf_wt TPtr c pst));
+             (sz, liftM3 ACTIf (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt TPtr c pst) (gen_exp_leaf_wt TPtr c pst))
+          ]
+  end.
+
+Definition gen_exp_wt (sz: nat) (c: rctx) (pst: list nat) : G exp :=
   match sz with
   | O =>
       t <- arbitrary;;
-      gen_exp_leaf_wt t c pst
-  | S sz' =>
+      liftM AOp (gen_exp_leaf_wt t c pst)
+  | S _ =>
       freq [
-          (2, t <- arbitrary;; gen_exp_leaf_wt t c pst);
+          (2, t <- arbitrary;; liftM AOp (gen_exp_leaf_wt t c pst));
           (sz, binop <- arbitrary;; match binop with
                 | BinEq => eitherOf
-                    (liftM2 (ABin BinEq) (gen_exp_no_ptr_wt sz' c pst) (gen_exp_no_ptr_wt sz' c pst))
+                    (liftM2 (ABin BinEq) (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt TNum c pst))
                     (liftM2 (ABin BinEq) (gen_exp_leaf_wt TPtr c pst) (gen_exp_leaf_wt TPtr c pst))
-                | _ => liftM2 (ABin binop) (gen_exp_no_ptr_wt sz' c pst) (gen_exp_no_ptr_wt sz' c pst)
+                | _ => liftM2 (ABin binop) (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt TNum c pst)
               end);
-             (sz, liftM3 ACTIf (gen_exp_no_ptr_wt sz' c pst) (gen_exp_wt sz' c pst) (gen_exp_wt sz' c pst))
+             (sz, t1 <- arbitrary;; t2 <- arbitrary;;
+                  liftM3 ACTIf (gen_exp_leaf_wt TNum c pst) (gen_exp_leaf_wt t1 c pst) (gen_exp_leaf_wt t2 c pst))
           ]
   end.
 
@@ -411,13 +418,13 @@ Definition ARG_SLOTS := 3.
 Definition frame_locals (frame_size: nat) : nat := frame_size - 1.
 
 Definition gen_frame_slot (frame_size: nat) : G exp :=
-  let incoming := map (fun (j:nat) => let n := ANum j in <{{ sp - frame_size - n }}>)
+  let incoming := map (fun (j:nat) => let n := ANum (frame_size + j) in <{{ sp - n }}>)
                       (seq 1 ARG_SLOTS) in
-  let locals := map (fun (j:nat) => let n := ANum j in <{{ sp - frame_size + n }}>)
+  let locals := map (fun (j:nat) => let n := ANum (frame_size - j) in <{{ sp - n }}>)
                     (seq 1 (frame_locals frame_size)) in
   (* The default is unreachable while ARG_SLOTS > 0, and is a typed-memory
      address rather than a frame slot so that it cannot name fp+0 or fp+1. *)
-  elems_ (ANum 0) ((* incoming ++ *) locals).
+  elems_ (AOp (ANum 0)) ((* incoming ++ *) locals).
 
 (* Definition view_shift_stores (c: rctx) : list inst :=
   let nums := filter_vars_by_ty TNum c in
@@ -558,7 +565,7 @@ Definition gen_asgn_wt (t: ty) (c: rctx) (pst: list nat) (frame_size: nat) : G i
    would run another procedure's epilogue against this frame, restoring sp and
    fp from the wrong slots.  See [proc_jump_targets]. *)
 Definition gen_branch_wt (c: rctx) (jlst: list nat) (pst: list nat) (default : nat) (frame_size: nat): G inst :=
-  e <- gen_exp_ty_wt TNum 1 c pst frame_size;;
+  e <- gen_exp_leaf_wt TNum c pst;;
   l <- elems_ default jlst;;
   ret <{ branch e to l }>.
 
@@ -590,7 +597,7 @@ Definition gen_store_wt (c: rctx) (tm: tmem) (pst: list nat) (frame_size: nat) :
     t <- elems (h ;;; tl);;
     e1 <- oneOf ( gen_exp_ty_wt TNum 1 c pst frame_size ;;; [gen_frame_slot frame_size] );;
     (* e1 <- gen_exp_ty_wt TNum 1 c pst frame_size ;; *)
-    e2 <- gen_exp_ty_wt t 1 c pst frame_size ;;
+    e2 <- gen_exp_leaf_wt t c pst ;;
     ret <{ store[e1] <- e2 }>
   | _ => ret <{ skip }>
   end.
@@ -608,29 +615,36 @@ Definition seq_step_from_until (from until step: nat) : list nat :=
 
 (* [tm] types the heap; [m] gives the layout, so the bounds of the stack region
    no longer have to be passed separately. *)
-Definition compose_load_store_guard (t : ty) (id_exp : exp) (tm : tmem) (m : mem) (frame_size: nat) : exp :=
+Definition guard_addr : string := "GA".
+Definition guard_acc : string := "G".
+Definition guard_tmp : string := "GT".
+
+Definition compose_load_store_guard (t : ty) (id_exp : exp) (tm : tmem) (m : mem) (frame_size: nat) : list inst :=
   let indices := seq 0 (Datatypes.length tm) in
   let idx := filter_typed t (combine indices tm) in
-  let tc := fold_left
-            (fun acc x => BOr x acc)
-            (map (fun id => <{{ id_exp = ANum id }}>) idx)
-            <{{ false }}> in
+  let tc := List.concat
+            (map (fun id => let n := ANum id in
+                    <{{ i[ guard_tmp := guard_addr = n; guard_acc := guard_tmp ? 1 : guard_acc ] }}>)
+                 idx) in
   (* let return_address_stack_indices :=
     seq_step_from_until (stack_base m + S STATIC_FRAME_SIZE) (stack_top m) (S STATIC_FRAME_SIZE) in
   let tstack := fold_left
             (fun acc x => BOr x acc)
             (map (fun id => <{{ id_exp = ANum id }}>) return_address_stack_indices)
             <{{ false }}> in *)
-  let mem_sz := ANum (mem_length m) in
-  let guardc := BLt id_exp mem_sz in
-  let cond := BAnd tc guardc in
+  let mem_bound := ANum (mem_length m - 1) in
+  let guardc := <{{ i[ guard_tmp := guard_addr <= mem_bound; guard_acc := guard_acc && guard_tmp ] }}> in
+  let sb := ANum (stack_base m) in
+  <{{ i[ guard_addr := id_exp; guard_acc := 0 ] }}> ++ tc ++ guardc ++
   match t with
   (* If the register is typed as a pointer, we can also load and store to the stack return addresses *)
   (** | TPtr => BAnd (BOr tc tstack) guardc *)
   (** Currently disabled.  *)
                                             (* stack_base m <= id_exp *)
-  | TPtr => if frame_size =? 1 then BOr cond (BLe (stack_base m) id_exp) else cond
-  | TNum => cond
+  | TPtr => if frame_size =? 1
+           then <{{ i[ guard_tmp := sb <= guard_addr; guard_acc := guard_tmp ? 1 : guard_acc ] }}>
+           else []
+  | TNum => []
   end.
 (* Eval compute in (compose_load_store_guard TNum <{ AId "X0"%string }> [TNum ; TPtr; TNum] 10). *)
 
@@ -641,11 +655,13 @@ Definition transform_load_store_inst (c : rctx) (tm : tmem) (m : mem) (acc : lis
       let t := t_apply c x in
       merge <- add_block_M acc;;
       new <- add_block_M <{{ i[ x <- load[e]; jump merge] }}>;;
-      ret (true, <{{ i[branch (compose_load_store_guard t e tm m max_stack_frame) to new; jump merge] }}>)
+      ret (true, compose_load_store_guard t e tm m max_stack_frame
+                 ++ <{{ i[branch guard_acc to new; jump merge] }}>)
   | <{{ store[e] <- e1 }}> =>
       merge <- add_block_M acc;;
       new <- add_block_M <{{ i[store[e] <- e1; jump merge] }}>;;
-      ret (true, <{{ i[branch (compose_load_store_guard (ty_of_exp c e1) e tm m max_stack_frame) to new; jump merge] }}>)
+      ret (true, compose_load_store_guard (ty_of_operand c e1) e tm m max_stack_frame
+                 ++ <{{ i[branch guard_acc to new; jump merge] }}>)
   | _ => ret (false, [i])
   end.
 
@@ -667,7 +683,7 @@ Definition transform_load_store_prog (c : rctx) (tm : tmem) (m : mem) (max_stack
   (p' ++ newp).
 
 Definition gen_call_wt (c: rctx) (pst: list nat) : G inst :=
-  e <- gen_exp_ptr_wt 1 c pst;;
+  e <- gen_exp_leaf_wt TPtr c pst;;
   ret <{ call e }>.
 
 Definition _gen_inst_wt (gen_asgn : ty -> rctx -> list nat -> nat -> G inst)
@@ -806,25 +822,30 @@ Definition gen_pc_from_prog (p: prog) : G cptr :=
 
 (* ********** Typed expressions ********** *)
 
-Fixpoint ty_exp (c: rctx) (e: exp) : option ty :=
-  match e with
+Definition ty_operand (c: rctx) (a: operand) : option ty :=
+  match a with
   | ANum _ => Some TNum
   | FPtr _ => Some TPtr
   | AId x => Some (t_apply c x)
-  | ACTIf e1 e2 e3 => match ty_exp c e1 with
-                     | Some TNum => match ty_exp c e2, ty_exp c e3 with
+  end.
+
+Definition ty_exp (c: rctx) (e: exp) : option ty :=
+  match e with
+  | AOp a => ty_operand c a
+  | ACTIf a1 a2 a3 => match ty_operand c a1 with
+                     | Some TNum => match ty_operand c a2, ty_operand c a3 with
                                    | Some TNum, Some TNum => Some TNum
                                    | Some TPtr, Some TPtr => Some TPtr
                                    | _, _ => None
                                    end
                      | _ => None
                      end
-  | ABin bop e1 e2 => match bop with
-                     | BinEq =>  match ty_exp c e1, ty_exp c e2 with
+  | ABin bop a1 a2 => match bop with
+                     | BinEq =>  match ty_operand c a1, ty_operand c a2 with
                                 | Some t1, Some t2 => if (ty_eqb t1 t2) then Some TNum else None
                                 | _, _ => None
                                 end
-                     | _ => match ty_exp c e1, ty_exp c e2 with
+                     | _ => match ty_operand c a1, ty_operand c a2 with
                            | Some TNum, Some TNum => Some TNum
                            | _, _ => None
                            end
@@ -845,7 +866,7 @@ Definition ty_inst (c: rctx) (tm: tmem) (p: prog) (i: inst) : bool :=
   | IJump l => wf_label p false l
 
   | ILoad x e => match e with
-                | ANum n =>
+                | AOp (ANum n) =>
                     match nth_error tm n with
                     | Some t => ty_eqb (t_apply c x) t
                     | _ => false
@@ -856,7 +877,7 @@ Definition ty_inst (c: rctx) (tm: tmem) (p: prog) (i: inst) : bool :=
                       end
                 end
   | IStore a e => match a with
-                 | ANum n =>
+                 | AOp (ANum n) =>
                      match nth_error tm n, ty_exp c e with
                      | Some t1, Some t2 => ty_eqb t1 t2
                      | _, _ => false
@@ -884,13 +905,17 @@ Definition ty_prog (c: rctx) (tm: tmem) (p: prog) : bool :=
 
 Definition join (l1 l2 : label) : label := l1 && l2.
 
-Fixpoint vars_exp (e:exp) : list string :=
-  match e with
-  | ANum n => []
+Definition vars_operand (a:operand) : list string :=
+  match a with
   | AId i => [i]
-  | ABin op e1 e2 => vars_exp e1 ++ vars_exp e2
-  | ACTIf e1 e2 e3 => vars_exp e1 ++ vars_exp e2 ++ vars_exp e3
-  | FPtr n => []
+  | _ => []
+  end.
+
+Definition vars_exp (e:exp) : list string :=
+  match e with
+  | AOp a => vars_operand a
+  | ABin op a1 a2 => vars_operand a1 ++ vars_operand a2
+  | ACTIf a1 a2 a3 => vars_operand a1 ++ vars_operand a2 ++ vars_operand a3
   end.
 
 Definition vars_inst (i: inst) : list string :=
