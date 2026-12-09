@@ -73,7 +73,7 @@ Definition is_br_or_call (i : inst) :=
 
 
 Definition offset_uslh (bl: list inst * bool) : list nat :=
-  _offset_uslh (fst bl) (if snd bl then 2 else 0).
+  _offset_uslh (fst bl) (if snd bl then 3 else 0).
 
 Definition pc_sync (p: prog) (pc: cptr) : option cptr :=
   let ip := map offset_uslh p in
@@ -206,11 +206,11 @@ Definition steps_to_sync_point (tp: prog) (tsc: spec_cfg) (ds: dirs) : option na
 
                                                                                   if (Bool.eqb (snd blk) true) && (o =? 0) then
                                                                                   (*! *)
-                                                                                  Some 4
-                                                                                  (*!! steps_to_sync_point-call-3 *)
-                                                                                  (*! Some 3 *)
-                                                                                  (*!! steps_to_sync_point-call-5 *)
-                                                                                  (*! Some 5 *)
+                                                                                  Some 5
+                                                                                  (*!! steps_to_sync_point-call-4 *)
+                                                                                  (*! Some 4 *)
+                                                                                  (*!! steps_to_sync_point-call-6 *)
+                                                                                  (*! Some 6 *)
                                                                                   else None
                                                                   | _ => None
                                                                   end
@@ -218,42 +218,46 @@ Definition steps_to_sync_point (tp: prog) (tsc: spec_cfg) (ds: dirs) : option na
                                                 end
                                     | None => None
                                     end
-                      | false => match (String.eqb x msf) with
-                                 | true => None
-                                 | false => Some 1
-                                 end
-                      end
-    | <{{ branch _ to _ }}> =>
+                      | false =>
+                          if String.eqb x mask then
+                            match tp[[pc+1]], tp[[(pc+1)+1]] with
+                            | Some <{{ branch _ to _ }}>, _ =>
                                match ds with
                                (*! *)
-                               | [DBranch b] => Some (if b then 3 else 2)
+                               | [DBranch b] => Some (if b then 4 else 3)
+                               (*!! step_to_sync_point-branch-always-4 *)
+                               (*! | DBranch b :: _ => Some 4 *)
                                (*!! step_to_sync_point-branch-always-3 *)
                                (*! | DBranch b :: _ => Some 3 *)
-                               (*!! step_to_sync_point-branch-always-2 *)
-                               (*! | DBranch b :: _ => Some 2 *)
                                (*!! step_to_sync_point-branch-inverted *)
-                               (*! | DBranch b :: _ => Some (if b then 2 else 3) *)
+                               (*! | DBranch b :: _ => Some (if b then 3 else 4) *)
                                | _ => None
                                end
+                            | _, Some (IDiv _ _ _ | ILoad _ _ | IStore _ _) => Some 3
+                            | _, _ => None
+                            end
+                          else if String.eqb x msf then None
+                          else Some 1
+                      end
     (* [ret] is compiled to
-       [callee <- load[sp]; store[sp] <- (msf=1) ? &(0,0) : callee; callee <- load[sp]; ret]:
-       those four, and then the msf check sitting at the return address in the
+       [callee <- load[sp]; mask := msf ? &(0,0) : callee; store[sp] <- mask; callee <- load[sp]; ret]:
+       those five, and then the msf check sitting at the return address in the
        caller. *)
     | <{{x <- load[_]}}> =>
       match (String.eqb x callee) with
-      | true => match tp[[((pc+1)+1)+1]] with
+      | true => match tp[[(((pc+1)+1)+1)+1]] with
                 | Some <{{ret}}> => match ds with
                                    (* A masked return follows [&(0,0)] to a
                                       procedure entry, so the hardened run has
                                       the ctarget prologue still to execute;
                                       [pc_sync] places the sync point past it. *)
-                                   | [DRet None] => Some (if ms then 6 else 5)
+                                   | [DRet None] => Some (if ms then 8 else 7)
                                    (*! *)
-                                   | [DRet _] => Some 5
-                                   (*!! steps_to_sync_point-ret-4 *)
-                                   (*! | [DRet _] => Some 4 *)
+                                   | [DRet _] => Some 7
                                    (*!! steps_to_sync_point-ret-6 *)
                                    (*! | [DRet _] => Some 6 *)
+                                   (*!! steps_to_sync_point-ret-8 *)
+                                   (*! | [DRet _] => Some 8 *)
                                    | _ => None
                                    end
                 | _ => Some 1
@@ -417,7 +421,7 @@ Definition spec_cfg_eqb_up_to_callee (st1 st2 : spec_cfg) :=
   && (c1 ==b c2) && (ms1 ==b ms2)
   && mem_eqb m1 m2
   && smem_eqb smem1 smem2
-  && pub_equivb (t_empty public) r1 (callee !-> (r1 ! callee) ; r2).
+  && pub_equivb (t_empty public) r1 (callee !-> (r1 ! callee) ; mask !-> (r1 ! mask) ; r2).
 
 Instance showCfg : Show cfg := {
   show '(pc, reg, mem) :=
