@@ -115,6 +115,7 @@ Definition AS : string := "AS".
 Definition msf : string := "msf".
 Definition callee : string := "callee".
 Definition mask : string := "mask".
+Definition mask2 : string := "mask2".
 
 Coercion AId : string >-> operand.
 Coercion ANum : nat >-> operand.
@@ -558,7 +559,7 @@ Definition uslh_inst (i: inst) (l: nat) (o: nat) : M (list inst) :=
   match i with
   | <{{ctarget}}> => ret [<{{skip}}>]
   | <{{x<-div a1,a2}}> =>
-      ret <{{ i[mask := msf ? 0 : a2; x := msf ? 0 : a1; x <- div x, mask] }}>
+      ret <{{ i[mask := msf ? 0 : a1; mask2 := msf ? 0 : a2; x <- div mask, mask2] }}>
   | <{{x<-load[e]}}> =>
       ret <{{ i[mask := e; mask := msf ? 0 : mask; x <- load[mask] ] }}>
   | <{{store[e] <- a}}> =>

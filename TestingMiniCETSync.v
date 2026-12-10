@@ -421,7 +421,7 @@ Definition spec_cfg_eqb_up_to_callee (st1 st2 : spec_cfg) :=
   && (c1 ==b c2) && (ms1 ==b ms2)
   && mem_eqb m1 m2
   && smem_eqb smem1 smem2
-  && pub_equivb (t_empty public) r1 (callee !-> (r1 ! callee) ; mask !-> (r1 ! mask) ; r2).
+  && pub_equivb (t_empty public) r1 (callee !-> (r1 ! callee) ; mask !-> (r1 ! mask) ; mask2 !-> (r1 ! mask2) ; r2).
 
 Instance showCfg : Show cfg := {
   show '(pc, reg, mem) :=

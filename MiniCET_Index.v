@@ -263,7 +263,7 @@ Proof.
   (* store seq *)
   - destruct (Nat.eq_dec n0 n) as [<-|Hneq].
     + rewrite t_update_eq.
-      assert (Hlt : n0 < Datatypes.length (upd n0 (memory m) (eval r' e'))).
+      assert (Hlt : n0 < Datatypes.length (upd n0 (memory m) (eval_op r' e'))).
       { apply nth_error_Some. congruence. }
       rewrite upd_length in Hlt.
       rewrite upd_eq in Hmem by assumption. congruence.
@@ -399,7 +399,7 @@ Proof.
   (* store seq *)
   - destruct (Nat.eq_dec n0 n) as [<-|Hneq].
     + rewrite t_update_eq.
-      assert (Hlt : n0 < Datatypes.length (upd n0 (memory m) (eval r' e'))).
+      assert (Hlt : n0 < Datatypes.length (upd n0 (memory m) (eval_op r' e'))).
       { apply nth_error_Some. congruence. }
       rewrite upd_length in Hlt.
       rewrite upd_eq in Hmem by assumption. congruence.
@@ -469,7 +469,7 @@ Definition ms_true_ic (ic: ideal_cfg) : bool :=
 (*   end. *)
 
 Definition offset_uslh (bl: list inst * bool) : list nat :=
-  _offset_uslh (fst bl) (if snd bl then 2 else 0).
+  _offset_uslh (fst bl) (if snd bl then 3 else 0).
 
 (* pc - the first element of uslh_inst result *)
 Definition pc_sync (p: prog) (pc: cptr) : option cptr :=
@@ -486,16 +486,17 @@ Definition pc_sync (p: prog) (pc: cptr) : option cptr :=
 Definition r_sync (r: reg) (ms: bool) : reg :=
    msf !-> N (if ms then 1 else 0); r.
 
+Lemma eval_op_unused_update : forall (x : string) (r: reg) (a: operand) (v: val),
+  o_unused x a -> eval_op (x !-> v; r) a = eval_op r a.
+Proof.
+  intros x r a v H. destruct a; simpl in *; auto. eapply t_update_neq; auto.
+Qed.
+
 Lemma eval_unused_update : forall (x : string) (r: reg) (e: exp) (v: val),
   e_unused x e -> eval (x !-> v; r) e = eval r e.
 Proof.
-  intros until v. induction e; intros; simpl in *; try reflexivity.
-  - eapply t_update_neq; auto.
-  - destruct H. specialize (IHe1 H). specialize (IHe2 H0).
-    rewrite IHe1, IHe2. auto.
-  - destruct H, H0. specialize (IHe1 H). specialize (IHe2 H0).
-    specialize (IHe3 H1). rewrite IHe1, IHe2, IHe3.
-    destruct (to_nat (eval r e1)) eqn:Heval1; auto.
+  intros x r e v H. destruct e; simpl in *; des;
+    rewrite ?eval_op_unused_update; auto.
 Qed.
 
 Fixpoint map_opt {S T} (f: S -> option T) l : option (list T):=
@@ -534,11 +535,13 @@ Definition val_match (p: prog) (v1 v2: val) : Prop :=
   end.
 
 Definition Rsync (p: prog) (sr tr: reg) (ms: bool) : Prop :=
-   (forall x, x <> msf /\ x <> callee -> (ms = false \/ x = sp) -> val_match p (sr ! x) (tr ! x)) /\
+   (forall x, x <> msf /\ x <> callee /\ x <> mask /\ x <> mask2 ->
+         (ms = false \/ x = sp) -> val_match p (sr ! x) (tr ! x)) /\
    (tr ! msf = N (if ms then 1 else 0)).
 
 Definition Rsync1 (p: prog) (sr tr: reg) (ms: bool) : Prop :=
-  (forall x, x <> msf /\ x <> callee -> (ms = false \/ x = sp) -> val_match p (sr ! x) (tr ! x)).
+  (forall x, x <> msf /\ x <> callee /\ x <> mask /\ x <> mask2 ->
+        (ms = false \/ x = sp) -> val_match p (sr ! x) (tr ! x)).
 
 Definition Msync (p: prog) (sm tm: mem) : Prop :=
   (forall i, match nth_error sm.(memory) i, nth_error tm.(memory) i with
@@ -639,31 +642,43 @@ Definition wf_lbl (p: prog) (is_proc: bool) (l: nat) : Prop :=
   end.
 
 (* JB: can we maybe deduplicate these w.r.t. MiniCET, where they are defined for bool? YH: Yes. We can. *)
-Fixpoint wf_expr (p: prog) (e: exp) : Prop :=
-  match e with
+Definition wf_oper (p: prog) (a: operand) : Prop :=
+  match a with
   | ANum _ | AId _ => True
-  | ABin _ e1 e2 => wf_expr p e1 /\ wf_expr p e2
-  | <{b ? e1 : e2}> => wf_expr p b /\ wf_expr p e1 /\ wf_expr p e2
   | <{&l}> => snd l = 0 /\ wf_lbl p true (fst l)
   end.
+
+Definition wf_expr (p: prog) (e: exp) : Prop :=
+  match e with
+  | AOp a => wf_oper p a
+  | ABin _ a1 a2 => wf_oper p a1 /\ wf_oper p a2
+  | <{b ? a1 : a2}> => wf_oper p b /\ wf_oper p a1 /\ wf_oper p a2
+  end.
+
+Lemma wf_oper_wf_operand p a:
+  wf_oper p a <-> wf_operand p a = true.
+Proof.
+  destruct a; ss. rewrite andb_true_iff, Nat.eqb_eq.
+  unfold wf_lbl, wf_label. destruct (nth_error p (fst l)) as [ [? b] | ]; ss.
+  - destruct b; ss; firstorder; discriminate.
+  - firstorder; discriminate.
+Qed.
 
 Lemma wf_expr_wf_exp p e:
   wf_expr p e <-> wf_exp p e = true.
 Proof.
-    induction e; ss; rewrite! andb_true_iff; firstorder.
-    1, 3: now apply Nat.eqb_eq.
-    all: unfold wf_lbl, wf_label in *; destruct (nth_error p (fst l)).
-    2: contradiction. 3: discriminate.
-    all: destruct p0; ss; clarify. now destruct b.
+  destruct e; ss; rewrite ?andb_true_iff, ?wf_oper_wf_operand; [reflexivity|tauto|].
+  rewrite <- !wf_oper_wf_operand. tauto.
 Qed.
 
 Definition wf_instr (p: prog) (i: inst) : Prop :=
   match i with
   | <{{skip}}> | <{{ctarget}}> | <{{ret}}> | <{{exit}}> => True
-  | <{{_:=e}}> | ILoad _ e | <{{call e}}> => wf_expr p e
-  | <{{store[e]<-e'}}> => wf_expr p e /\ wf_expr p e'
-  | <{{_<-div e1, e2}}> => wf_expr p e1 /\ wf_expr p e2
-  | <{{branch e to l}}> => wf_expr p e /\ wf_lbl p false l
+  | <{{_:=e}}> | ILoad _ e => wf_expr p e
+  | <{{call a}}> => wf_oper p a
+  | <{{store[e]<-a}}> => wf_expr p e /\ wf_oper p a
+  | <{{_<-div a1, a2}}> => wf_oper p a1 /\ wf_oper p a2
+  | <{{branch a to l}}> => wf_oper p a /\ wf_lbl p false l
   | <{{jump l}}> => wf_lbl p false l
   end.
 
@@ -880,6 +895,8 @@ Definition uslh_compiler : SimDiagrams.compiler (Ls := IdealLang) (Lt := SpecLan
     /\ no_ct_prog p_s
     /\ unused_prog msf p_s
     /\ unused_prog callee p_s
+    /\ unused_prog mask p_s
+    /\ unused_prog mask2 p_s
     /\ sp_writes_in_convention p_s
     /\ stack_accesses_in_frame p_s
     /\ first_blk_call p_s.
@@ -984,9 +1001,10 @@ Variant tkind := TSrc | TSilent | TMask.
 
 Definition uslh_kind (p: prog) (tpc: cptr) (i: inst) : tkind :=
   match i with
-  | IAsgn x _ => if (String.eqb x msf || String.eqb x callee)%bool then TSilent else TSrc
+  | IAsgn x _ => if (String.eqb x msf || String.eqb x callee || String.eqb x mask || String.eqb x mask2)%bool
+                then TSilent else TSrc
   | ILoad x _ => if String.eqb x callee then TMask else TSrc
-  | IStore (AId x) _ => if String.eqb x sp then TMask else TSrc
+  | IStore (AOp (AId x)) _ => if String.eqb x sp then TMask else TSrc
   | IJump _ => if (fst tpc <? Datatypes.length p)%nat then TSrc else TSilent
   | ICTarget => TSilent
   | _ => TSrc
@@ -1189,7 +1207,7 @@ Open Scope monad_scope.
 
 Definition simple_inst (i: inst) : Prop :=
   match i with
-  | ISkip | IJump _ | ILoad _ _ | IStore _ _ | IAsgn _ _ | IDiv _ _ _ | IExit => True
+  | ISkip | IJump _ | IAsgn _ _ | IExit => True
   | _ => False
   end.
 
@@ -1199,18 +1217,8 @@ Variant match_simple_inst_uslh : inst -> inst -> Prop :=
   match_simple_inst_uslh ISkip ISkip
 | uslh_jump l:
   match_simple_inst_uslh (IJump l) (IJump l)
-| uslh_load x e e'
-  (IDX: e' = <{{ (msf = 1) ? 0 : e }}>) :
-  match_simple_inst_uslh (ILoad x e) (ILoad x e')
-| uslh_store e e' e1
-  (IDX: e' = <{{ (msf = 1) ? 0 : e }}>) :
-  match_simple_inst_uslh (IStore e e1) (IStore e' e1)
 | uslh_asgn x e:
   match_simple_inst_uslh (IAsgn x e) (IAsgn x e)
-| uslh_div x e1 e2 e1' e2'
-  (IDe1: e1' = <{{ (msf = 1) ? 0 : e1}}>)
-  (IDe2: e2' = <{{ (msf = 1) ? 0 : e2}}>):
-  match_simple_inst_uslh (IDiv x e1 e2) (IDiv x e1' e2')
 | uslh_exit :
   match_simple_inst_uslh IExit IExit
 .
@@ -1248,26 +1256,41 @@ Variant match_inst_uslh (p: prog) (pc: cptr) : inst -> inst -> Prop :=
   (SIMPL: simple_inst i)
   (MATCH: match_simple_inst_uslh i i') :
   match_inst_uslh p pc i i'
-| uslh_branch e e' l l' tpc
-  (COND: e' = <{{ (msf = 1) ? 0 : e }}>)
+| uslh_load x e tpc
+  (SYNC: pc_sync p pc = Some tpc)
+  (NXT1: (uslh_prog p)[[tpc + 1]] = Some <{{ mask := msf ? 0 : mask }}>)
+  (NXT2: (uslh_prog p)[[(tpc + 1) + 1]] = Some <{{ x <- load[mask] }}>) :
+  match_inst_uslh p pc (ILoad x e) <{{ mask := e }}>
+| uslh_store e a tpc
+  (SYNC: pc_sync p pc = Some tpc)
+  (NXT1: (uslh_prog p)[[tpc + 1]] = Some <{{ mask := msf ? 0 : mask }}>)
+  (NXT2: (uslh_prog p)[[(tpc + 1) + 1]] = Some <{{ store[mask] <- a }}>) :
+  match_inst_uslh p pc (IStore e a) <{{ mask := e }}>
+| uslh_div x a1 a2 tpc
+  (SYNC: pc_sync p pc = Some tpc)
+  (NXT1: (uslh_prog p)[[tpc + 1]] = Some <{{ mask2 := msf ? 0 : a2 }}>)
+  (NXT2: (uslh_prog p)[[(tpc + 1) + 1]] = Some <{{ x <- div mask, mask2 }}>) :
+  match_inst_uslh p pc (IDiv x a1 a2) <{{ mask := msf ? 0 : a1 }}>
+| uslh_branch a l l' tpc
   (LB: match_branch_target p pc = Some l')
   (IN: nth_error (uslh_prog p) l' =
-         Some ([<{{ msf := (~ e') ? 1 : msf }}>; <{{ jump l }}>], false))
+         Some ([<{{ msf := mask ? msf : 1 }}>; <{{ jump l }}>], false))
   (SYNC: pc_sync p pc = Some tpc)
-  (NXT: (uslh_prog p)[[tpc + 1]] = Some <{{ msf := e' ? 1 : msf }}>) :
-  match_inst_uslh p pc (IBranch e l) (IBranch e' l')
-| uslh_call e e' e'' tpc
-  (CALL: e' = <{{ (msf = 1) ? & (0,0) : e }}>)
+  (NXT1: (uslh_prog p)[[tpc + 1]] = Some <{{ branch mask to l' }}>)
+  (NXT2: (uslh_prog p)[[(tpc + 1) + 1]] = Some <{{ msf := mask ? 1 : msf }}>) :
+  match_inst_uslh p pc (IBranch a l) <{{ mask := msf ? 0 : a }}>
+| uslh_call a tpc
   (SYNC: pc_sync p pc = Some tpc)
-  (RET: e'' = <{ callee = &(fst tpc, snd tpc + 2) }>)
-  (IN: (uslh_prog p)[[ tpc + 1 ]] = Some (ICall e'))
-  (IN': (uslh_prog p)[[ (fst tpc, snd tpc + 2) ]] = Some <{{ msf := e'' ? msf : 1 }}>) :
-  match_inst_uslh p pc (ICall e) (IAsgn callee e')
+  (IN: (uslh_prog p)[[ tpc + 1 ]] = Some <{{ call callee }}>)
+  (IN': (uslh_prog p)[[ (fst tpc, snd tpc + 2) ]] = Some <{{ mask := callee = &(fst tpc, snd tpc + 2) }}>)
+  (IN'': (uslh_prog p)[[ (fst tpc, snd tpc + 3) ]] = Some <{{ msf := mask ? msf : 1 }}>) :
+  match_inst_uslh p pc (ICall a) <{{ callee := msf ? &(0,0) : a }}>
 | uslh_ret tpc
   (SYNC: pc_sync p pc = Some tpc)
-  (NXT1: (uslh_prog p)[[tpc + 1]] = Some <{{ store[sp] <- (msf=1) ? &(0,0) : callee }}>)
-  (NXT2: (uslh_prog p)[[(tpc + 1) + 1]] = Some <{{ callee <- load[sp] }}>)
-  (NXT3: (uslh_prog p)[[((tpc + 1) + 1) + 1]] = Some IRet) :
+  (NXT1: (uslh_prog p)[[tpc + 1]] = Some <{{ mask := msf ? &(0,0) : callee }}>)
+  (NXT2: (uslh_prog p)[[(tpc + 1) + 1]] = Some <{{ store[sp] <- mask }}>)
+  (NXT3: (uslh_prog p)[[((tpc + 1) + 1) + 1]] = Some <{{ callee <- load[sp] }}>)
+  (NXT4: (uslh_prog p)[[(((tpc + 1) + 1) + 1) + 1]] = Some IRet) :
   match_inst_uslh p pc IRet (<{{ callee <- load[sp] }}>)
 .
 
@@ -1558,8 +1581,7 @@ Proof.
   { ss. rewrite <- nth_error_Some. ii. clarify. }
   i. subst. simpl. des_ifs.
   - unfold prefix_offset. rewrite fold_left_init_0.
-    replace 2 with (add 1 1) by lia. rewrite add_assoc. repeat rewrite add_1_r.
-    do 2 rewrite nth_error_cons_succ.
+    rewrite (add_comm _ 3). cbn [Nat.add nth_error].
     exploit (concat_nth_error _ _ _ 0); eauto; ss.
     i. rewrite <- plus_n_O in x1. auto.
   - rewrite plus_n_O with (n:=(prefix_offset a o 0)).
@@ -1630,43 +1652,11 @@ Proof.
 
   des_ifs.
   - unfold prefix_offset. rewrite fold_left_init_0.
-    replace 2 with (add 1 1) by lia.
-    rewrite add_assoc. do 2 rewrite add_1_r. simpl.
-    destruct i; ss; des;
-    unfold MiniCET.uslh_ret in *; clarify.
-    + exists ISkip; split; [|econs]. rewrite plus_n_O at 1.
-      eapply concat_nth_error; eauto.
-    + exists (IAsgn x e); split; [|econs]. rewrite plus_n_O at 1.
-      eapply concat_nth_error; eauto.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      eapply concat_nth_error; eauto.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    (*+ esplits; [|econs]; eauto. rewrite plus_n_O at 1.*)
-      (*exploit concat_nth_error; ss; eauto. ss.*)
+    rewrite (add_comm _ 3). cbn [Nat.add nth_error].
+    destruct i; ss; des; unfold MiniCET.uslh_ret in *; clarify.
+    all: esplits; [|econs]; rewrite plus_n_O at 1; eapply concat_nth_error; eauto.
   - destruct i; ss; unfold MiniCET.uslh_ret in *; clarify.
-    + exists ISkip; split; [|econs]. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + exists (IAsgn x e); split; [|econs]. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    + esplits; [|econs]; eauto. rewrite plus_n_O at 1.
-      exploit concat_nth_error; ss; eauto. ss.
-    (*+ esplits; [|econs]; eauto. rewrite plus_n_O at 1.*)
-      (*exploit concat_nth_error; ss; eauto. ss.*)
+    all: esplits; [|econs]; rewrite plus_n_O at 1; eapply concat_nth_error; eauto.
 Qed.
 
 Lemma uslh_inst_np_length_aux
@@ -1808,7 +1798,7 @@ Lemma src_inv_branch_blk
   (USLH: mapM (fun '(o, i) => uslh_inst i lpc o)
               (combine (_offset_uslh blk n) blk) c = (blk', np)):
   nth_error np (_offset_branch_before blk o) =
-    Some ([<{{ msf := (~ (msf = 1) ? 0 : e) ? 1 : msf }}>; <{{ jump l }}>], false).
+    Some ([<{{ msf := mask ? msf : 1 }}>; <{{ jump l }}>], false).
 Proof.
   ginduction blk; ii.
   { rewrite nth_error_nil in INST. clarify. }
@@ -1824,13 +1814,12 @@ Proof.
     rewrite add_comm, x2, add_sub. eapply IHblk; eauto.
 Qed.
 
-Lemma src_inv_branch_prog p tp pc tpc e l e' l'
+Lemma src_inv_branch_prog p tp pc tpc e l l'
   (TRP: uslh_prog p = tp)
   (PS: pc_sync p pc = Some tpc)
   (INST: p[[pc]] = Some <{{ branch e to l }}>)
-  (NTH: match_branch_target p pc = Some l')
-  (COND: e' = <{{ (msf = 1) ? 0 : e }}>) :
-  nth_error tp l' = Some ([<{{ msf := (~ e') ? 1 : msf }}>; <{{ jump l }}>], false).
+  (NTH: match_branch_target p pc = Some l') :
+  nth_error tp l' = Some ([<{{ msf := mask ? msf : 1 }}>; <{{ jump l }}>], false).
 Proof.
   destruct pc as [b o]. ss. des_ifs.
   destruct p0 as [blk is_proc]. ss.
@@ -1896,6 +1885,49 @@ Proof.
   exploit nth_error_In; eauto. i. eapply x0 in x1. ss.
 Qed.
 
+Lemma prefix_offset_base {A} (ll: list (list A)) i n :
+  prefix_offset ll i n = prefix_offset ll i 0 + n.
+Proof. unfold prefix_offset. apply fold_left_init_0. Qed.
+
+Lemma src_expand p pc tpc i
+  (PS: pc_sync p pc = Some tpc)
+  (INST: p[[pc]] = Some i) :
+  exists c iss np,
+    uslh_inst i (fst tpc) (snd tpc) c = (iss, np)
+    /\ match_branch_target p pc = Some c
+    /\ (forall k j, nth_error iss k = Some j -> (uslh_prog p)[[(fst tpc, snd tpc + k)]] = Some j).
+Proof.
+  destruct pc as [l o]. destruct tpc as [l' o'].
+  assert (l' = l) by (clear -PS; unfold pc_sync in *; des_ifs). subst.
+  simpl in INST. des_ifs_safe. destruct p0 as [blk is_proc].
+  hexploit label_inv; eauto. i. des.
+  dup PS. simpl in PS0. des_ifs_safe.
+  rewrite nth_error_map in Heq0. unfold option_map in Heq0. rewrite Heq in Heq0. clarify.
+  unfold offset_uslh in Heq1. simpl in Heq1.
+  destruct blk' as [blk' is_proc'].
+  eapply bind_inv in H0. des. clarify.
+  unfold concatM in H0. eapply bind_inv in H0. des.
+  ss. unfold MiniCET.uslh_ret in *. clarify.
+  erewrite uslh_offset_uslh_add_index in H0; eauto.
+  exploit mapM_nth_error_strong; eauto.
+  { eapply _offset_uslh_combine; eauto. }
+  i. des.
+  exists c', blk'0, np'. splits; auto.
+  { rewrite Heq. f_equal. subst c'. rewrite uslh_blk_np_length.
+    f_equal. f_equal.
+    erewrite <- uslh_inst_np_length_same with (opc := 0).
+    2:{ eapply offset_uslh_length. }
+    erewrite uslh_inst_np_length; eauto. }
+  hexploit offset_eq_aux; eauto.
+  { simpl. rewrite <- nth_error_Some. ii. clarify. }
+  i. subst o'. i. rewrite H. simpl.
+  des_ifs; unfold MiniCET.uslh_ret in *; clarify.
+  - rewrite prefix_offset_base.
+    replace (prefix_offset a0 o 0 + 3 + k) with (S (S (S (prefix_offset a0 o 0 + k)))) by lia.
+    simpl. eapply concat_nth_error; eauto.
+  - eapply concat_nth_error; eauto.
+Qed.
+
 Lemma src_inv p tp pc tpc i
   (NCT: no_ct_prog p)
   (TRP: uslh_prog p = tp)
@@ -1909,120 +1941,42 @@ Proof.
   { exploit src_simple_inv; eauto. i. des. esplits; eauto.
     econs; eauto. }
 
-  destruct pc as [l o]. simpl in INST. des_ifs. destruct p0 as [blk is_proc].
-  hexploit label_inv; eauto. i. des.
-  simpl in PS. des_ifs_safe. simpl in INST. simpl. rewrite H.
-  destruct blk' as [blk' is_proc']. simpl.
-  eapply bind_inv in H0. des. clarify.
-  unfold concatM in H0. eapply bind_inv in H0. des.
-  ss. unfold MiniCET.uslh_ret in *. clarify.
-  erewrite uslh_offset_uslh_add_index in H0; eauto.
-  
-  hexploit offset_eq_aux; eauto.
-  { simpl. rewrite nth_error_map in Heq0. unfold option_map in Heq0. des_ifs_safe.
-    unfold offset_uslh in Heq1. eauto. }
-  { simpl. rewrite <- nth_error_Some. ii. clarify. }
-  i. subst. simpl.
-  destruct i; try (sfby (ss; clarify)).
-  3:{ clear -NCT Heq INST. exfalso. red in NCT. des_ifs.
-      eapply nth_error_In in Heq. eapply in_split_l in Heq. rewrite Heq0 in *. ss.
-      eapply nth_error_In in INST. eapply Forall_forall in NCT; eauto.
-      red in NCT. eapply Forall_forall in NCT; eauto. red in NCT. clarify. }
-
-  (* branch *)
-  - dup Heq0. rename Heq2 into TRNTH.
-    rewrite nth_error_map in Heq0. unfold option_map in Heq0.
-    des_ifs_safe. unfold offset_uslh in Heq1.
-
-    exploit mapM_nth_error_strong; eauto.
-    { eapply _offset_uslh_combine; eauto. }
-    i. des.
-
-    assert (exists i', nth_error (List.concat a0) (prefix_offset a0 o 0) = Some i'
-               /\ match_inst_uslh p (l, o) <{{ branch e to l1 }}> i').
-    { replace (prefix_offset a0 o 0) with (prefix_offset a0 o 0 + 0) by lia.
-      simpl in x1. eapply bind_inv in x1. des. subst. unfold MiniCET.uslh_ret in *. clarify.
-      exploit (concat_nth_error a0 _ _ 0); eauto; [ss|]. i.
-      esplits; eauto.
-      assert (match_branch_target p (l, o) = Some a).
-      { ss. rewrite Heq2.
-        unfold add_block_M, add_block in x1. clarify.
-        rewrite uslh_blk_np_length.
-        f_equal. f_equal.
-        erewrite <- uslh_inst_np_length_same with (opc := 0). (* opc does not matter, so it would not be resolved by anything *)
-        2:{ eapply offset_uslh_length. }
-        erewrite uslh_inst_np_length; eauto. }
-      econs 2; eauto.
-      { eapply src_inv_branch_prog; eauto; cycle 1.
-        { ss. des_ifs. }
-        { simpl. rewrite TRNTH. unfold offset_uslh. ss. rewrite Heq1. eauto. } }
-      { simpl. rewrite TRNTH. unfold offset_uslh. ss. rewrite Heq1. eauto. }
-      simpl. rewrite H. ss. des_ifs.
-      - replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0))); simpl.
-        2:{ unfold prefix_offset at 2. rewrite fold_left_init_0 at 1. unfold prefix_offset. lia. }
-        eapply concat_nth_error; eauto.
-      - eapply concat_nth_error; eauto. }
-    des_ifs; eauto.
-    replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0))); simpl; eauto.
-    unfold prefix_offset at 2. rewrite fold_left_init_0 at 1. unfold prefix_offset. lia.
-  (* call *)
-  - dup Heq0. rename Heq2 into TRNTH.
-    rewrite nth_error_map in Heq0. unfold option_map in Heq0.
-    des_ifs_safe. unfold offset_uslh in Heq1.
-
-    exploit mapM_nth_error_strong; eauto.
-    { eapply _offset_uslh_combine; eauto. }
-    i. des.
-
-    assert (exists i', nth_error (List.concat a0) (prefix_offset a0 o 0) = Some i'
-              /\  match_inst_uslh p (l, o) <{{ call fp }}> i').
-    { replace (prefix_offset a0 o 0) with (prefix_offset a0 o 0 + 0) by lia.
-      ss. unfold MiniCET.uslh_ret in *. clarify.
-
-      exploit (concat_nth_error a0 _ _ 0); eauto; [ss|]. i.
-      esplits; eauto.
-      econs 3; eauto.
-      { ss. rewrite TRNTH. unfold offset_uslh. ss. rewrite Heq1. eauto. }
-      { simpl. rewrite H. simpl. des_ifs.
-        - replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0))); simpl.
-          2:{ unfold prefix_offset at 2. rewrite fold_left_init_0 at 1. unfold prefix_offset. lia. }
-          eapply concat_nth_error; eauto.
-        - eapply concat_nth_error; eauto. }
-      { simpl. rewrite H. simpl. des_ifs.
-        - replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0))); simpl.
-          2:{ unfold prefix_offset at 2. rewrite fold_left_init_0 at 1. unfold prefix_offset. lia. }
-          eapply concat_nth_error; eauto.
-          simpl. repeat f_equal. unfold prefix_offset. rewrite fold_left_init_0. lia.
-        - eapply concat_nth_error; eauto. } }
-    des_ifs; eauto.
-    replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0))); simpl; eauto.
-    unfold prefix_offset at 2. rewrite fold_left_init_0 at 1. unfold prefix_offset. lia.
-  (* ret *)
-  - dup Heq0. rename Heq2 into TRNTH.
-    rewrite nth_error_map in Heq0. unfold option_map in Heq0.
-    des_ifs_safe. unfold offset_uslh in Heq1.
-
-    exploit mapM_nth_error_strong; eauto.
-    { eapply _offset_uslh_combine; eauto. }
-    i. des.
-
-    assert (exists i', nth_error (List.concat a0) (prefix_offset a0 o 0) = Some i'
-                /\ match_inst_uslh p (l, o) <{{ ret }}> i').
-    {
-        replace (prefix_offset a0 o 0) with (prefix_offset a0 o 0 + 0) by lia.
-        ss. unfold MiniCET.uslh_ret in *. clarify.
-
-        exploit (concat_nth_error a0 _ _ 0); eauto; [ss|]. i.
-        esplits; eauto.
-        econs 4; eauto.
-        { ss. rewrite TRNTH. unfold offset_uslh. ss. rewrite Heq1. eauto. }
-        all: simpl; rewrite H; simpl; des_ifs; [replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0)));
-               [|unfold prefix_offset at 2; rewrite fold_left_init_0 at 1; unfold prefix_offset; lia]|];
-          simpl; rewrite <- ?add_assoc; simpl; eapply concat_nth_error; eauto.
-    }
-    des_ifs; eauto.
-    replace (prefix_offset a0 o 2) with (S (S (prefix_offset a0 o 0))); simpl; eauto.
-    unfold prefix_offset at 2. rewrite fold_left_init_0 at 1. unfold prefix_offset. lia.  
+  subst tp. exploit src_expand; eauto. intros (c & iss & np & USLH & MBT & TGT).
+  destruct tpc as [l' o']. cbn [fst snd] in USLH, TGT.
+  assert (T0: forall j, nth_error iss 0 = Some j -> (uslh_prog p)[[(l', o')]] = Some j).
+  { i. rewrite (plus_n_O o'). eauto. }
+  destruct i; ss; unfold MiniCET.uslh_ret in *; clarify.
+  - esplits; [eapply T0; reflexivity|].
+    eapply uslh_div; eauto.
+    + cbn [inc]. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- add_assoc. eapply TGT. reflexivity.
+  - eapply bind_inv in USLH. des. unfold add_block_M, add_block in *. ss.
+    unfold MiniCET.uslh_ret in *. clarify.
+    esplits; [eapply T0; reflexivity|].
+    eapply uslh_branch; eauto.
+    + eapply src_inv_branch_prog; eauto.
+    + cbn [inc]. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- add_assoc. eapply TGT. reflexivity.
+  - esplits; [eapply T0; reflexivity|].
+    eapply uslh_load; eauto.
+    + cbn [inc]. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- add_assoc. eapply TGT. reflexivity.
+  - esplits; [eapply T0; reflexivity|].
+    eapply uslh_store; eauto.
+    + cbn [inc]. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- add_assoc. eapply TGT. reflexivity.
+  - esplits; [eapply T0; reflexivity|].
+    eapply uslh_call; eauto.
+    + cbn [inc]. eapply TGT. reflexivity.
+    + simpl. eapply TGT. reflexivity.
+    + simpl. eapply TGT. reflexivity.
+  - exfalso. eapply no_ct_prog_src; eauto.
+  - esplits; [eapply T0; reflexivity|].
+    eapply uslh_ret; eauto.
+    + cbn [inc]. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- !add_assoc. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- !add_assoc. eapply TGT. reflexivity.
+    + cbn [inc]. rewrite <- !add_assoc. eapply TGT. reflexivity.
 Qed.
 
 Lemma firstnth_error : forall (l: list inst) (n: nat) (i: inst),
@@ -2087,7 +2041,7 @@ Proof.
     exploit NoDup_nth_error. i. des. apply x0; eauto.
     clear.
     destruct p0. unfold offset_uslh.
-    generalize (if snd (l, b) then 2 else 0) as x.
+    generalize (if snd (l, b) then 3 else 0) as x.
     enough (forall x, NoDup (_offset_uslh l x) /\ Forall (fun y => y >= x) (_offset_uslh l x)).
     { i. now apply H. }
     induction l.
@@ -2125,21 +2079,38 @@ Proof.
     destruct b; cbn [Nat.eqb]; i; des; subst; congruence.
 Qed.
 
+Lemma eval_op_regs_eq : forall p (r r': reg) (a: operand),
+   o_unused msf a ->
+   o_unused callee a ->
+   o_unused mask a ->
+   o_unused mask2 a ->
+   wf_operand p a = true ->
+   Rsync1 p r r' false ->
+   val_match p (eval_op r a) (eval_op r' a).
+Proof.
+  intros. destruct a; simpl in *.
+  - reflexivity.
+  - eapply H4; auto.
+  - destruct l as [l1 o1]. simpl in *. apply andb_prop in H3. des.
+    rewrite H3. rewrite Nat.eqb_eq in H3. auto.
+Qed.
+
 Lemma eval_regs_eq : forall p (r r': reg) (e: exp),
    e_unused msf e ->
    e_unused callee e ->
+   e_unused mask e ->
+   e_unused mask2 e ->
    wf_exp p e = true ->
    Rsync1 p r r' false ->
    val_match p (eval r e) (eval r' e).
 Proof.
-  intros. ginduction e; ss; ii.
-  - ss. assert (x <> msf /\ x <> callee) by (split; auto).
-    apply H2 in H3. simpl. eauto.
-  - apply andb_prop in H1. des.
-    exploit IHe1; eauto. i.
-    exploit IHe2; eauto. i.
+  intros. destruct e; simpl in *; des.
+  - eapply eval_op_regs_eq; eauto.
+  - apply andb_prop in H3. des.
+    exploit (eval_op_regs_eq p r r' a1); eauto. i.
+    exploit (eval_op_regs_eq p r r' a2); eauto. i.
     unfold eval_binop.
-    destruct (eval r e1), (eval r e2), (eval r' e1), (eval r' e2); ss; subst. 
+    destruct (eval_op r a1), (eval_op r a2), (eval_op r' a1), (eval_op r' a2); ss; subst.
     all: try (destruct pc; contradiction). 1: reflexivity.
     + destruct pc0; contradiction.
     + destruct o; ss. destruct pc, pc0, pc1, pc2. ss. destruct (n0 =? 0)%nat eqn:?, (n2 =? 0)%nat eqn:?; des; subst.
@@ -2162,19 +2133,20 @@ Proof.
         { apply ret_sync_same_label in x0, x1. clarify. }
         { apply ret_sync_same_label in x0, x1. clarify. }
     + destruct pc0; contradiction.
-  - ss. destruct H, H0, H3, H4.
-    eapply andb_prop in H1. des. eapply andb_prop in H1. des.
-    exploit IHe1; eauto. exploit IHe2; eauto. exploit IHe3; eauto. i.
-    destruct (eval r e1), (eval r' e1); ss; subst.
+  - eapply andb_prop in H3. des. eapply andb_prop in H3. des.
+    exploit (eval_op_regs_eq p r r' b); eauto.
+    exploit (eval_op_regs_eq p r r' a1); eauto.
+    exploit (eval_op_regs_eq p r r' a2); eauto. i.
+    destruct (eval_op r b), (eval_op r' b); ss; subst.
     2: (destruct pc; contradiction).
     destruct (not_zero n0); assumption.
-  - des_ifs.
-    { split; auto. rewrite Nat.eqb_eq in Heq. auto. }
 Qed.
 
 Lemma eval_regs_eq_nat : forall p (r r': reg) (e: exp),
    e_unused msf e ->
    e_unused callee e ->
+   e_unused mask e ->
+   e_unused mask2 e ->
    wf_exp p e = true ->
    Rsync1 p r r' false ->
    to_nat (eval r e) = to_nat (eval r' e).
@@ -2245,9 +2217,9 @@ Proof.
   eapply bind_inv in USLH. des. subst. ss. unfold MiniCET.uslh_ret in *. clarify.
   assert (no_ct_prog pm0).
   { clear -USLH. unfold add_index_uslh in *.
-    assert (Datatypes.length (_offset_uslh l (if b then 2 else 0)) = Datatypes.length l).
+    assert (Datatypes.length (_offset_uslh l (if b then 3 else 0)) = Datatypes.length l).
     { eapply _offset_uslh_length. }
-    remember (_offset_uslh l (if b then 2 else 0)) as ll. clear Heqll.
+    remember (_offset_uslh l (if b then 3 else 0)) as ll. clear Heqll.
     ginduction l; (try sfby ss); ii.
     - destruct ll; ss. unfold mapM in *. ss. unfold MiniCET.uslh_ret in *. clarify.
     - destruct ll; ss. unfold add_index_uslh in *. simpl in USLH.
@@ -2283,9 +2255,9 @@ Proof.
   eapply bind_inv in USLH. des. subst. ss. unfold MiniCET.uslh_ret in *. clarify.
   assert (Forall (fun b : list inst * bool => 0 < Datatypes.length (fst b)) pm0).
   { clear -USLH. unfold add_index_uslh in *.
-    assert (Datatypes.length (_offset_uslh l (if b then 2 else 0)) = Datatypes.length l).
+    assert (Datatypes.length (_offset_uslh l (if b then 3 else 0)) = Datatypes.length l).
     { eapply _offset_uslh_length. }
-    remember (_offset_uslh l (if b then 2 else 0)) as ll. clear Heqll.
+    remember (_offset_uslh l (if b then 3 else 0)) as ll. clear Heqll.
     ginduction l; (try sfby ss); ii.
     - destruct ll; ss. unfold mapM in *. ss. unfold MiniCET.uslh_ret in *. clarify.
     - destruct ll; ss. unfold add_index_uslh in *. simpl in USLH.
@@ -2422,7 +2394,8 @@ Lemma head_call_target p pc
     (INST: (uslh_prog p)[[pc]] = Some <{{ ctarget }}>) :
   exists l blk, pc = (l, 0)
   /\ nth_error (uslh_prog p) l = Some (blk, true)
-  /\ (uslh_prog p)[[pc+1]] = Some <{{ msf := (callee = (& pc)) ? msf : 1 }}>.
+  /\ (uslh_prog p)[[pc+1]] = Some <{{ mask := callee = (& pc) }}>
+  /\ (uslh_prog p)[[(pc+1)+1]] = Some <{{ msf := mask ? msf : 1 }}>.
 Proof.
   destruct pc as [l o]. exists l.
   unfold uslh_prog in *. des_ifs_safe.
@@ -2455,9 +2428,9 @@ Proof.
     remember (Datatypes.length p + len_before uslh_blk (add_index p) l (Datatypes.length p)).
     clear Heqn. clear -x2 NCTS.
     unfold add_index_uslh in *.
-    assert (Datatypes.length (_offset_uslh blk 2) = Datatypes.length blk).
+    assert (Datatypes.length (_offset_uslh blk 3) = Datatypes.length blk).
     { eapply _offset_uslh_length. }
-    remember (_offset_uslh blk 2) as ll. clear Heqll.
+    remember (_offset_uslh blk 3) as ll. clear Heqll.
 
     ginduction blk; ss; ii.
     - destruct ll; ss. unfold mapM in x2. ss. unfold MiniCET.uslh_ret in x2. clarify.
@@ -2465,17 +2438,16 @@ Proof.
       exploit IHblk; try eapply x0; eauto. i.
       unfold no_ct_blk in *. rewrite Forall_concat in *. econs; eauto.
       clear - H2 x2.
-      destruct a; ss; unfold MiniCET.uslh_ret in *; clarify; try econs; ss.
-      + eapply bind_inv in x2. des. clarify. econs; eauto.
-      + econs; eauto.
-      + repeat econs. }
+      destruct a; ss; unfold MiniCET.uslh_ret in *; clarify; try (repeat econs; fail).
+      eapply bind_inv in x2. des. unfold add_block_M, add_block in *. ss.
+      unfold MiniCET.uslh_ret in *. clarify. repeat econs. }
   ss. unfold MiniCET.uslh_ret in x4. clarify.
-  exists (<{{ ctarget }}> :: <{{ msf := (callee = (& (l,0))) ? msf : 1 }}> :: a).
+  exists (<{{ ctarget }}> :: <{{ mask := callee = (& (l,0)) }}> :: <{{ msf := mask ? msf : 1 }}> :: a).
   rewrite nth_error_app1.
   2:{ rewrite <- nth_error_Some. ii; clarify. }
   destruct (eq_decidable o 0); subst; auto; cycle 1.
   { des_ifs_safe. ss.
-    clear - H0 H INST'. destruct o; ss. destruct o; ss.
+    clear - H0 H INST'. destruct o; ss. destruct o; ss. destruct o; ss.
     eapply nth_error_In in INST'. eapply Forall_forall in H0; eauto. ss. }
   des_ifs.
 Qed.
@@ -2494,6 +2466,18 @@ Proof.
   rewrite x0. unfold MiniCET.uslh_ret in x3. clarify.
 Qed.
 
+Definition ite (c v1 v2: val) : val :=
+  match to_nat c with
+  | Some n => if not_zero n then v1 else v2
+  | None => UV
+  end.
+
+Definition mem_addr (i: inst) : option exp :=
+  match i with
+  | ILoad _ e | IStore e _ => Some e
+  | _ => None
+  end.
+
 Variant match_cfgs_ext (p: prog) : state ideal_cfg -> state spec_cfg -> Prop :=
 (* Target matches source *)
 | match_cfgs_ext_intro ic sc
@@ -2507,31 +2491,91 @@ Variant match_cfgs_ext (p: prog) : state ideal_cfg -> state spec_cfg -> Prop :=
   (CT1: (uslh_prog p)[[(l, 0)]] = Some <{{ ctarget }}>)
   (REG: Rsync1 p r r' ms)
   (MSC: Msync p m m')
-  (MS: eval r' <{{ (callee = (&(l, 0))) ? msf : 1 }}> = N (if ms then 1 else 0)) :
+  (MS: ite (eval r' <{ callee = (& (l, 0)) }>) (r' ! msf) (N 1) = N (if ms then 1 else 0)) :
   match_cfgs_ext p (S_Running (((l, 0), r, m), sb, ms))
                    (S_Running (((l, 0), r', m'), sb', ct, ms))
 (* Stuttering on the source procedure entry *)
 | match_cfgs_ext_ct2
   l blk r m sb (ms:bool) r' m' sb'
   (CT: nth_error p l = Some (blk, true))
-  (CT1: (uslh_prog p)[[(l, 0)]] = Some <{{ ctarget }}>)
-  (CT2: (uslh_prog p)[[(l, 1)]] = Some <{{ msf := (callee = (& (l, 0))) ? msf : 1 }}>)
+  (CT2: (uslh_prog p)[[(l, 1)]] = Some <{{ mask := callee = (& (l, 0)) }}>)
+  (CT3: (uslh_prog p)[[(l, 2)]] = Some <{{ msf := mask ? msf : 1 }}>)
   (REG: Rsync1 p r r' ms)
   (MSC: Msync p m m')
-  (MS: eval r' <{{ (callee = (& (l, 0))) ? msf : 1 }}> = N (if ms then 1 else 0)) :
+  (MS: ite (eval r' <{ callee = (& (l, 0)) }>) (r' ! msf) (N 1) = N (if ms then 1 else 0)) :
   match_cfgs_ext p (S_Running (((l, 0), r, m), sb, ms))
                    (S_Running (((l, 1), r', m'), sb', false, ms))
-(* Match source call with target call *)
-| match_cfgs_ext_call
-  pc fp r m sb ms pc' r' m' sb'
-  (CALL: p[[pc]] = Some <{{ call fp }}>)
-  (TCALL: (uslh_prog p)[[pc' + 1]] = Some <{{ call ((msf = 1) ? &(0, 0) : fp) }}>)
-  (PC: pc_sync p pc = Some pc')
+(* Target msf update after computing the mask, followed by the source instruction *)
+| match_cfgs_ext_msf
+  pc tpc r m sb (ms:bool) r' m' sb'
+  (TO: (uslh_prog p)[[tpc]] = Some <{{ msf := mask ? msf : 1 }}>)
+  (PC: pc_sync p pc = Some (tpc + 1))
+  (REG: Rsync1 p r r' ms)
+  (MSC: Msync p m m')
+  (MS: eval r' <{ mask ? msf : 1 }> = N (if ms then 1 else 0)) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running ((tpc, r', m'), sb', false, ms))
+(* Match source load/store with target address masking *)
+| match_cfgs_ext_mem1
+  pc i e r m sb ms tpc r' m' sb'
+  (INST: p[[pc]] = Some i)
+  (ADDR: mem_addr i = Some e)
+  (PC: pc_sync p pc = Some tpc)
   (REG: Rsync p r r' ms)
   (MSC: Msync p m m')
-  (MS: r' ! callee = (eval r' <{{ (msf = 1) ? &(0, 0) : fp }}>)) :
+  (MASK: r' ! mask = eval r' e) :
   match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
-                   (S_Running ((pc' + 1, r', m'), sb', false, ms))
+                   (S_Running ((tpc + 1, r', m'), sb', false, ms))
+| match_cfgs_ext_mem2
+  pc i e r m sb (ms: bool) tpc r' m' sb'
+  (INST: p[[pc]] = Some i)
+  (ADDR: mem_addr i = Some e)
+  (PC: pc_sync p pc = Some tpc)
+  (REG: Rsync p r r' ms)
+  (MSC: Msync p m m')
+  (MASK: r' ! mask = if ms then N 0 else eval r' e) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running (((tpc + 1) + 1, r', m'), sb', false, ms))
+(* Match source div with target operand masking *)
+| match_cfgs_ext_div1
+  pc x a1 a2 r m sb ms tpc r' m' sb'
+  (DIV: p[[pc]] = Some <{{ x <- div a1, a2 }}>)
+  (PC: pc_sync p pc = Some tpc)
+  (REG: Rsync p r r' ms)
+  (MSC: Msync p m m')
+  (MASK: r' ! mask = eval r' <{ msf ? 0 : a1 }>) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running ((tpc + 1, r', m'), sb', false, ms))
+| match_cfgs_ext_div2
+  pc x a1 a2 r m sb ms tpc r' m' sb'
+  (DIV: p[[pc]] = Some <{{ x <- div a1, a2 }}>)
+  (PC: pc_sync p pc = Some tpc)
+  (REG: Rsync p r r' ms)
+  (MSC: Msync p m m')
+  (MASK: r' ! mask = eval r' <{ msf ? 0 : a1 }>)
+  (MASK2: r' ! mask2 = eval r' <{ msf ? 0 : a2 }>) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running (((tpc + 1) + 1, r', m'), sb', false, ms))
+(* Match source branch with target condition masking *)
+| match_cfgs_ext_br
+  pc a l r m sb ms tpc r' m' sb'
+  (BR: p[[pc]] = Some <{{ branch a to l }}>)
+  (PC: pc_sync p pc = Some tpc)
+  (REG: Rsync p r r' ms)
+  (MSC: Msync p m m')
+  (MASK: r' ! mask = eval r' <{ msf ? 0 : a }>) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running ((tpc + 1, r', m'), sb', false, ms))
+(* Match source call with target call *)
+| match_cfgs_ext_call
+  pc a r m sb ms tpc r' m' sb'
+  (CALL: p[[pc]] = Some <{{ call a }}>)
+  (PC: pc_sync p pc = Some tpc)
+  (REG: Rsync p r r' ms)
+  (MSC: Msync p m m')
+  (MS: r' ! callee = eval r' <{ msf ? (& (0, 0)) : a }>) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running ((tpc + 1, r', m'), sb', false, ms))
 (* Match source fault with target fault on faulted call *)
 | match_cfgs_ext_call_fault
   pc r m sb ms
@@ -2541,13 +2585,10 @@ Variant match_cfgs_ext (p: prog) : state ideal_cfg -> state spec_cfg -> Prop :=
 (* Match source branch with target branch *)
 | match_cfgs_ext_br_true1
   l l' r m sb (ms: bool) r' m' sb'
-  pc fl fo e
-  (BR: p[[pc]] = Some <{{ branch e to l }}>)
-  (FROM: (uslh_prog p) [[(fl, fo)]] = Some <{{ branch ((msf = 1) ? 0 : e) to l' }}>)
-  (TO: (uslh_prog p) [[(l', 0)]] =
-         Some <{{ msf := (~((msf = 1) ? 0 : e)) ? 1 : msf }}>)
-  (MS: eval r' <{{ (~ ((msf = 1) ? 0 : e)) ? 1 : msf }}> = N (if ms then 1 else 0))
-
+  pc a
+  (BR: p[[pc]] = Some <{{ branch a to l }}>)
+  (TO: (uslh_prog p) [[(l', 0)]] = Some <{{ msf := mask ? msf : 1 }}>)
+  (MS: eval r' <{ mask ? msf : 1 }> = N (if ms then 1 else 0))
   (BT2: (uslh_prog p)[[(l', 1)]] = Some <{{ jump l }}>)
   (REG: Rsync1 p r r' ms)
   (MSC: Msync p m m') :
@@ -2564,59 +2605,69 @@ Variant match_cfgs_ext (p: prog) : state ideal_cfg -> state spec_cfg -> Prop :=
                    (S_Running (((l', 1), r', m'), sb', false, ms))
 (* Match source branch false with target branch false (fall-through) *)
 | match_cfgs_ext_br_false
-  pc pc' l e r r' m m' sb sb' (ms:bool)
-  (FROM: (uslh_prog p) [[pc']] = Some <{{ branch ((msf = 1) ? 0 : e) to l }}>)
-  (TO: (uslh_prog p) [[pc'+1]] = Some <{{ msf := ((msf = 1) ? 0 : e) ? 1 : msf }}>)
-  (MS: eval r' <{{ ((msf = 1) ? 0 : e) ? 1 : msf }}> = N (if ms then 1 else 0))
-  (PC: pc_sync p pc = Some pc')
+  pc tpc l a r r' m m' sb sb' (ms:bool)
+  (BR: p[[pc]] = Some <{{ branch a to l }}>)
+  (PC: pc_sync p pc = Some tpc)
+  (MS: eval r' <{ mask ? 1 : msf }> = N (if ms then 1 else 0))
   (REG: Rsync1 p r r' ms)
   (MSC: Msync p m m') :
   match_cfgs_ext p (S_Running ((pc + 1, r, m), sb, ms))
-                   (S_Running ((pc' + 1, r', m'), sb', false, ms))
+                   (S_Running (((tpc + 1) + 1, r', m'), sb', false, ms))
 (* Match source ret with first step of target return masking (loading current value at "sp") *)
 | match_cfgs_ext_ret1
-  pc pc' r r' m m' sb sb' (ms: bool) spv
+  pc tpc r r' m m' sb sb' (ms: bool) spv
   (RET: p[[pc]] = Some <{{ ret }}>)
-  (PC: pc_sync p pc = Some pc')
+  (PC: pc_sync p pc = Some tpc)
   (REG: Rsync p r r' ms)
   (MSC: Msync p m m')
   (SP: r ! sp = N spv)
   (CALLEE: ms = false -> nth_error m'.(memory) spv = Some (r' ! callee)) :
   match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
-                   (S_Running ((pc' + 1, r', m'), sb', false, ms))
-(* Match source ret with second step of target return masking (after potentially masking at "sp" value) *)
+                   (S_Running ((tpc + 1, r', m'), sb', false, ms))
+(* Match source ret with second step of target return masking (after masking the return address) *)
 | match_cfgs_ext_ret2
-  pc pc' r r' m m' sb sb' (ms: bool) spv
+  pc tpc r r' m m' sb sb' (ms: bool) spv
   (RET: p[[pc]] = Some <{{ ret }}>)
-  (PC: pc_sync p pc = Some pc')
+  (PC: pc_sync p pc = Some tpc)
+  (REG: Rsync p r r' ms)
+  (MSC: Msync p m m')
+  (SP: r ! sp = N spv)
+  (MASK: if ms then r' ! mask = FP (0, 0)
+         else nth_error m'.(memory) spv = Some (r' ! mask)) :
+  match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
+                   (S_Running (((tpc + 1) + 1, r', m'), sb', false, ms))
+(* Match source ret with third step of target return masking (after potentially masking at "sp" value) *)
+| match_cfgs_ext_ret3
+  pc tpc r r' m m' sb sb' (ms: bool) spv
+  (RET: p[[pc]] = Some <{{ ret }}>)
+  (PC: pc_sync p pc = Some tpc)
   (REG: Rsync p r r' ms)
   (MSC: Msync p m m')
   (SP: r ! sp = N spv)
   (SLOT: ms = true -> sb' ! spv = FP (0, 0)) :
   match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
-                   (S_Running (((pc' + 1) + 1, r', m'), sb', false, ms))
-(* Match source ret with third step of target return masking (loading "callee" potentially masked) *)
-| match_cfgs_ext_ret3
-  pc pc' r r' m m' sb sb' (ms: bool) spv
+                   (S_Running ((((tpc + 1) + 1) + 1, r', m'), sb', false, ms))
+(* Match source ret with fourth step of target return masking (loading "callee" potentially masked) *)
+| match_cfgs_ext_ret4
+  pc tpc r r' m m' sb sb' (ms: bool) spv
   (RET: p[[pc]] = Some <{{ ret }}>)
-  (PC: pc_sync p pc = Some pc')
+  (PC: pc_sync p pc = Some tpc)
   (REG: Rsync p r r' ms)
   (MSC: Msync p m m')
   (SP: r ! sp = N spv)
   (CALLEE: if ms then sb' ! spv = FP (0, 0) /\ r' ! callee = FP (0, 0)
            else nth_error m'.(memory) spv = Some (r' ! callee)) :
   match_cfgs_ext p (S_Running ((pc, r, m), sb, ms))
-                   (S_Running ((((pc' + 1) + 1) + 1, r', m'), sb', false, ms))
+                   (S_Running (((((tpc + 1) + 1) + 1) + 1, r', m'), sb', false, ms))
 (* Match after return step in target with source: either (0, 0) on misspeculation, or the actual return target *)
-| match_cfgs_ext_ret4 (* after return *)
+| match_cfgs_ext_ret5 (* after return *)
   l o l' o' r r' m m' sb sb' (ms:bool) e
   (PC: pc_sync p (l, o - 1) = Some (l', o')) (* call - callee asgn match *)
   (FROM: p[[(l, o - 1)]] = Some (ICall e))
   (POS: o > 0)
-  (TO: (uslh_prog p) [[(l', o' + 2)]] = Some <{{ msf := (callee = (& (l', o' + 2))) ? msf : 1 }}>)
   (REG: Rsync1 p r r' ms)
   (MSC: Msync p m m')
-  (MS: eval r' <{{ (callee = (& (l', o' + 2))) ? msf : 1 }}> = N (if ms then 1 else 0)) :
+  (MS: ite (eval r' <{ callee = (& (l', o' + 2)) }>) (r' ! msf) (N 1) = N (if ms then 1 else 0)) :
   match_cfgs_ext p (S_Running (((l, o), r, m), sb, ms))
                    (S_Running (((l', o' + 2), r', m'), sb', false, ms))
 (* Match fault to fault *)
@@ -2699,9 +2750,9 @@ Proof.
   eapply bind_inv in USLH. des. subst. ss. unfold MiniCET.uslh_ret in *. clarify.
   assert (H: forall b0, In b0 pm0 -> forall j e, nth_error (fst b0) j <> Some (ICall e)).
   { clear -USLH. unfold add_index_uslh in *.
-    assert (Datatypes.length (_offset_uslh l (if b then 2 else 0)) = Datatypes.length l).
+    assert (Datatypes.length (_offset_uslh l (if b then 3 else 0)) = Datatypes.length l).
     { eapply _offset_uslh_length. }
-    remember (_offset_uslh l (if b then 2 else 0)) as ll. clear Heqll.
+    remember (_offset_uslh l (if b then 3 else 0)) as ll. clear Heqll.
     ginduction l; ii.
     - destruct ll; ss. unfold mapM in *. ss. unfold MiniCET.uslh_ret in *. clarify.
     - destruct ll; ss. unfold add_index_uslh in *. simpl in USLH.
@@ -2756,15 +2807,13 @@ Proof.
     try (exfalso; eapply nth_error_In in NTH; ss; des; clarify; fail).
     (* branch case *)
     + exfalso. eapply bind_inv in MAP. des.
-      unfold add_block_M, add_block in MAP. clarify.
-      destruct pos; simpl in NTH; [discriminate NTH|].
-      destruct pos; simpl in NTH; [discriminate NTH|].
-      rewrite nth_error_nil in NTH. discriminate NTH.
+      unfold add_block_M, add_block in MAP. ss. unfold MiniCET.uslh_ret in *. clarify.
+      eapply nth_error_In in NTH; ss; des; clarify.
     (* call case *)
     + exists 0, fp. split; [auto|].
       destruct pos; [exfalso; simpl in NTH; discriminate NTH|].
       destruct pos; [simpl in NTH; clarify; auto|].
-      exfalso. destruct pos; simpl in NTH; [discriminate NTH|].
+      exfalso. do 2 (destruct pos; simpl in NTH; [discriminate NTH|]).
       rewrite nth_error_nil in NTH. discriminate NTH.
   - (* ICall is in the rest *)
     rewrite nth_error_app2 in NTH; [|lia].
@@ -2782,7 +2831,7 @@ Lemma wf_ret_uslh_src p pc
     wf_ret p (fst pc, S o_src) /\
     ret_sync p (fst pc, S o_src) = Some pc /\
     pc_sync p (fst pc, o_src) = Some (fst pc, snd pc - 2) /\
-    (uslh_prog p)[[pc]] = Some <{{ msf := (callee = (& pc)) ? msf : 1 }}> /\
+    (uslh_prog p)[[pc]] = Some <{{ mask := callee = (& pc) }}> /\
     snd pc >= 2.
 Proof.
   destruct pc as [l o]. red in WFR. des.
@@ -2831,29 +2880,30 @@ Proof.
 
   (* Step 4: use concat_call_find *)
   assert (CALL_IN_CONCAT: exists pos', nth_error (List.concat a0) pos' = Some (ICall e) /\
-          (if s_proc then add pos' 2 = o - 1 else pos' = o - 1)).
+          (if s_proc then add pos' 3 = o - 1 else pos' = o - 1)).
   { des_ifs; simpl in CALL_AT.
     - destruct (o - 1) eqn:EQ; [simpl in CALL_AT; discriminate|].
       destruct n eqn:EQ2; [simpl in CALL_AT; discriminate|].
-      simpl in CALL_AT. exists n0. split; auto. lia.
+      destruct n0 eqn:EQ3; [simpl in CALL_AT; discriminate|].
+      simpl in CALL_AT. exists n1. split; auto. lia.
     - exists (o - 1). split; auto. }
 
   des.
   exploit concat_call_find; eauto. i. des.
 
   (* Step 5: establish pc_sync *)
-  assert (OFS: exists io, nth_error (_offset_uslh sbl (if s_proc then 2 else 0)) o_src = Some io).
-  { destruct (nth_error (_offset_uslh sbl (if s_proc then 2 else 0)) o_src) eqn:E; [eauto|].
+  assert (OFS: exists io, nth_error (_offset_uslh sbl (if s_proc then 3 else 0)) o_src = Some io).
+  { destruct (nth_error (_offset_uslh sbl (if s_proc then 3 else 0)) o_src) eqn:E; [eauto|].
     exfalso. eapply nth_error_None in E. rewrite _offset_uslh_length in E.
     simpl in x0. assert (o_src < Datatypes.length sbl) by (eapply nth_error_Some; ii; clarify). lia. }
   des.
 
   hexploit offset_eq_aux; eauto.
-  { pose proof (proj1 (nth_error_Some (_offset_uslh sbl (if s_proc then 2 else 0)) o_src)) as HH. rewrite _offset_uslh_length in HH. simpl. apply HH. rewrite OFS. discriminate. }
-  i. (* H: prefix_offset a0 o_src (if s_proc then 2 else 0) = io *)
+  { pose proof (proj1 (nth_error_Some (_offset_uslh sbl (if s_proc then 3 else 0)) o_src)) as HH. rewrite _offset_uslh_length in HH. simpl. apply HH. rewrite OFS. discriminate. }
+  i. (* H: prefix_offset a0 o_src (if s_proc then 3 else 0) = io *)
 
   (* From prefix_offset a0 o_src base = io and pos' = prefix_offset a0 o_src 0 + 1 *)
-  assert (IO_EQ: io = (if s_proc then add (prefix_offset a0 o_src 0) 2 else prefix_offset a0 o_src 0)).
+  assert (IO_EQ: io = (if s_proc then add (prefix_offset a0 o_src 0) 3 else prefix_offset a0 o_src 0)).
   { unfold prefix_offset in H |- *. rewrite fold_left_init_0 in H.
     destruct s_proc.
     - rewrite <- H. simpl. lia.
@@ -2896,7 +2946,7 @@ Proof.
 
   (* (uslh_prog p)[[l, o]] *)
   assert (TGT_FETCH: (uslh_prog p)[[(l, o)]] =
-    Some <{{ msf := (callee = (& (l, o))) ? msf : 1 }}>).
+    Some <{{ mask := callee = (& (l, o)) }}>).
   { rename H into PFX. clear O_EQ2 RETSYNC PCSYNC.
     exploit mapM_nth_error_strong; eauto.
     { eapply _offset_uslh_combine; eauto. }
@@ -2904,12 +2954,12 @@ Proof.
     ss. unfold MiniCET.uslh_ret in *. clarify.
     exploit (concat_nth_error a0 _ _ 2); eauto; [ss|]. intro CNE. des.
     destruct s_proc; ss; unfold MiniCET.uslh_ret in *; clarify.
-    + (* s_proc = true: header [ctarget; msf_init] ++ concat a0 *)
+    + (* s_proc = true: header [ctarget; mask_init; msf_init] ++ concat a0 *)
       unfold fetch. rewrite TBLK. simpl.
-      destruct o; [lia|]. destruct o; [lia|]. simpl.
+      destruct o; [lia|]. destruct o; [lia|]. destruct o; [lia|]. simpl.
         assert (OO: o = prefix_offset a0 o_src 0 + 2) by lia.
         rewrite OO. rewrite CNE.
-        assert (PP: prefix_offset a0 o_src 2 + 2 = S (S (prefix_offset a0 o_src 0 + 2))) by
+        assert (PP: prefix_offset a0 o_src 3 + 2 = S (S (S (prefix_offset a0 o_src 0 + 2)))) by
           (unfold prefix_offset; rewrite fold_left_init_0; lia).
         rewrite PP. reflexivity.
     + (* s_proc = false *)
@@ -2963,6 +3013,8 @@ Lemma wf_ret_rsync_src p sr tr x l o
   (RET: Rsync p sr tr false)
   (MSF: x <> msf)
   (CALLEE: x <> callee)
+  (MASK: x <> mask)
+  (MASK2: x <> mask2)
   (PTR: sr ! x = FP (l, o))
   (NZR: o <> 0) :
   wf_ret p (l, o).
@@ -2981,6 +3033,8 @@ Lemma wf_ret_rsync_tgt p sr tr x l o
   (RET: Rsync p sr tr false)
   (MSF: x <> msf)
   (CALLEE: x <> callee)
+  (MASK: x <> mask)
+  (MASK2: x <> mask2)
   (PTR: tr ! x = FP (l, o))
   (NZR: o <> 0) :
   wf_ret (uslh_prog p) (l, o).
@@ -3043,7 +3097,7 @@ Proof. red. auto. Qed.
 Lemma Rsync1_sp p r r' ms
   (REG: Rsync1 p r r' ms) :
   val_match p (r ! sp) (r' ! sp).
-Proof. eapply REG; [split; discriminate | auto]. Qed.
+Proof. eapply REG; [splits; discriminate | auto]. Qed.
 
 Lemma eval_sp_offset_match p r r' ms e n
   (REG: Rsync1 p r r' ms)
@@ -3077,10 +3131,12 @@ Qed.
 
 Lemma Rsync1_upd_tgt p r r' ms x v'
   (REG: Rsync1 p r r' ms)
-  (X: x = msf \/ x = callee) :
+  (X: x = msf \/ x = callee \/ x = mask \/ x = mask2) :
   Rsync1 p r (x !-> v'; r') ms.
 Proof.
-  ii. des; subst; rewrite t_update_neq; eauto.
+  ii. rewrite t_update_neq.
+  - eapply REG; eauto.
+  - des; subst; congruence.
 Qed.
 
 Lemma pc_sync_next' p pc tpc i
@@ -3116,19 +3172,69 @@ Proof.
   unfold pc_sync. ss. rewrite nth_error_map. rewrite BLK. ss.
 Qed.
 
-Lemma eval_masked_nat p r r' ms e n
+Lemma eval_masked_nat p r r' ms a n
   (REG: Rsync p r r' ms)
-  (U1: e_unused msf e)
-  (U2: e_unused callee e)
-  (WFE: wf_expr p e)
-  (TGT: to_nat (eval r' <{{ (msf = 1) ? 0 : e }}>) = Some n) :
-  (if ms then Some 0 else to_nat (eval r e)) = Some n.
+  (U1: o_unused msf a)
+  (U2: o_unused callee a)
+  (U3: o_unused mask a)
+  (U4: o_unused mask2 a)
+  (WFE: wf_oper p a)
+  (TGT: to_nat (eval r' <{ msf ? 0 : a }>) = Some n) :
+  (if ms then Some 0 else to_nat (eval r a)) = Some n.
 Proof.
   dup REG. destruct REG0 as [REGX MSF].
   simpl in TGT. rewrite MSF in TGT. destruct ms; ss.
-  rewrite <- TGT. eapply (eval_regs_eq_nat p);
-    [eauto | eauto | apply wf_expr_wf_exp; auto | eapply Rsync_Rsync1; eauto].
+  rewrite <- TGT.
+  assert (VM: val_match p (eval_op r a) (eval_op r' a)).
+  { eapply eval_op_regs_eq; eauto.
+    all: try (apply wf_oper_wf_operand; auto).
+    all: try (eapply Rsync_Rsync1; eauto). }
+  unfold val_match in VM. des_ifs.
 Qed.
+
+Lemma eval_masked_addr p r r' (ms: bool) e n
+  (REG: Rsync p r r' ms)
+  (U1: e_unused msf e)
+  (U2: e_unused callee e)
+  (U3: e_unused mask e)
+  (U4: e_unused mask2 e)
+  (WFE: wf_expr p e)
+  (TGT: to_nat (if ms then N 0 else eval r' e) = Some n) :
+  (if ms then n = 0 else to_nat (eval r e) = Some n).
+Proof.
+  destruct ms; ss; clarify.
+  rewrite <- TGT. eapply (eval_regs_eq_nat p); eauto.
+  - apply wf_expr_wf_exp; auto.
+  - eapply Rsync_Rsync1; eauto.
+Qed.
+
+Lemma pc_sync_next3 p pc tpc i
+  (WFP: wf_prog p)
+  (SYNC: pc_sync p pc = Some tpc)
+  (INST: p[[pc]] = Some i)
+  (NT: ~ is_terminator i)
+  (SZ: uslh_inst_sz i = 3) :
+  pc_sync p (pc + 1) = Some (((tpc + 1) + 1) + 1).
+Proof.
+  rewrite (pc_sync_next' p pc tpc i WFP SYNC INST NT). rewrite SZ.
+  destruct tpc as [tl tof]; simpl.
+  replace (add (add (add tof 1) 1) 1) with (add tof 3) by lia. reflexivity.
+Qed.
+
+Lemma pc_sync_proc_entry p l blk
+  (WFP: wf_prog p)
+  (BLK: nth_error p l = Some (blk, true)) :
+  pc_sync p (l, 0) = Some (l, 3).
+Proof.
+  destruct WFP as (_ & H0 & _). rewrite Forall_forall in H0. exploit H0; [eapply nth_error_In; eauto|]. i.
+  red in x0. des. unfold nonempty_block in x0. ss.
+  destruct blk; [ss; lia|].
+  unfold pc_sync. ss. rewrite nth_error_map. rewrite BLK. ss.
+Qed.
+
+Lemma eval_mask_ite r v :
+  eval (mask !-> v; r) <{ mask ? msf : 1 }> = ite v (r ! msf) (N 1).
+Proof. simpl. rewrite t_update_eq. rewrite t_update_neq by discriminate. reflexivity. Qed.
 
 Lemma ctarget_src p pc
   (NCT: no_ct_prog p)
@@ -3265,7 +3371,7 @@ Lemma offset_uslh_NoDup blk :
   NoDup (offset_uslh blk).
 Proof.
   destruct blk as [l b]. unfold offset_uslh.
-  generalize (if snd (l, b) then 2 else 0) as x.
+  generalize (if snd (l, b) then 3 else 0) as x.
   enough (forall x, NoDup (_offset_uslh l x) /\ Forall (fun y => y >= x) (_offset_uslh l x)).
   { i. now apply H. }
   induction l.
@@ -3388,12 +3494,25 @@ Proof.
   inv MATCH; clarify.
   { inv MATCH0.
     exploit tgt_inv; eauto. intros (si & SRC & MI).
-    inv MI; [inv MATCH| | |]; ss; clarify.
-    all: exploit (sp_write_src p _ _ SPW SRC); [reflexivity|];
-         intros (n & [EQ|EQ]); clarify; eauto. }
-  all: exploit src_inv; try eapply RET; eauto; intros (ti & TI & MI);
-       inv MI; [inv SIMPL|]; rewrite SYNC in PC; clarify.
+    inv MI; ss; clarify.
+    inv MATCH; destruct (sp_write_src p _ _ SPW SRC WR) as (n & [EQ|EQ]); clarify; eauto. }
+  all: try match goal with
+       | A: mem_addr ?i = Some _ |- _ => destruct i; inv A
+       end.
+  all: try match goal with
+       | H: fetch ?q ?pc = Some _, P: pc_sync ?q ?pc = Some _ |- _ =>
+           exploit src_inv; [exact NCT|reflexivity|exact P|exact H|];
+           intros (ti & TI & MI); inv MI; try (inv SIMPL; fail); rewrite P in SYNC; inv SYNC
+       end.
+  all: cbn [fst snd] in *.
+  all: repeat match goal with
+       | F: fetch ?q ?x = Some _, N: fetch ?q ?x = Some _ |- _ => rewrite N in F; inv F
+       end.
   all: ss; clarify.
+  all: match goal with
+       | S: sp_writes_in_convention ?q, H: fetch ?q _ = Some ?si |- _ =>
+           destruct (sp_write_src _ _ _ S H) as (n & [EQ|EQ]); ss; clarify
+       end.
 Qed.
 
 Arguments tctrl : simpl never.
@@ -3442,11 +3561,33 @@ Ltac tcomp :=
          end;
   simpl; rewrite ?app_nil_r; try reflexivity.
 
+Ltac src_facts H :=
+  repeat match goal with
+  | U: unused_prog ?x ?q |- _ =>
+      lazymatch goal with
+      | _: i_unused x _ |- _ => fail
+      | _ => let U' := fresh "U" in pose proof (unused_prog_lookup x q _ _ U H) as U'
+      end
+  end;
+  match goal with
+  | W: wf_prog ?q |- _ => let WFI := fresh "WFI" in pose proof (wf_prog_lookup q _ _ W H) as WFI
+  end;
+  cbn [i_unused e_unused o_unused wf_instr wf_expr wf_oper] in *; des.
+
+Ltac src_inv_at H :=
+  exploit src_inv; try eapply H; eauto; intros (ti & TI & MI);
+  inv MI; try (match goal with S: simple_inst _ |- _ => inv S end; fail);
+  match goal with
+  | P: pc_sync _ ?pc = Some _, S: pc_sync _ ?pc = Some _ |- _ => rewrite S in P; clarify
+  end.
+
 Lemma ultimate_slh_bcc_single (p: prog) ic1 sc1 sc2 ds os (h : option uslh_hstate)
   (NCT: no_ct_prog p)
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
+  (UNUSED3: unused_prog mask p)
+  (UNUSED4: unused_prog mask2 p)
   (SPW: sp_writes_in_convention p)
   (MATCH: uslh_sim p h ic1 sc1)
   (TGT: uslh_prog p |- <(( sc1 ))> -->_ ds^^os <(( sc2 ))>)
@@ -3475,68 +3616,56 @@ Proof.
       econs. econs; eauto.
       eapply pc_sync_next_simple; eauto; ss; ii; ss.
     (* asgn *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI.
-      * inv MATCH.
-        exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-        exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2. ss. des.
+    + exploit tgt_inv; eauto. intros (si & SRC & MI).
+      dup REG. destruct REG0 as [REGX MSF].
+      inv MI.
+      * inv MATCH. src_facts SRC.
         eapply bcc_step with (ic2 := S_Running ((pc+1, x !-> eval r e; r, m), sb, ms));
           [econs; eauto|tcomp|tcomp|ss; econs|].
         econs. econs; eauto.
         { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
-        { inv REG. eapply Rsync1_Rsync.
-          - eapply Rsync1_upd; eauto. i.
+        { eapply Rsync1_Rsync.
+          - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. i.
             destruct (string_dec x sp) as [->|NSP].
             + exploit (sp_write_src p _ _ SPW SRC); [reflexivity|].
-              intros (k & [EQ|EQ]); inv EQ; eapply eval_sp_offset_match; eauto.
+              intros (k & [EQ|EQ]); inv EQ; eapply eval_sp_offset_match; eauto using Rsync_Rsync1.
             + des; clarify.
               eapply eval_regs_eq; eauto.
-              exploit wf_prog_lookup; eauto. ss. clear. apply wf_expr_wf_exp.
+              all: try (apply wf_expr_wf_exp; auto).
+              all: try (eapply Rsync_Rsync1; eauto).
           - rewrite t_update_neq; eauto. }
-      * rewrite SYNC in PC. clarify.
+      * rewrite SYNC in PC. clarify. src_facts SRC.
+        eapply bcc_stay; [tcomp|tcomp|].
+        eapply match_cfgs_ext_mem1; [eauto|reflexivity|eauto|..].
+        { eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+          rewrite t_update_neq by discriminate. auto. }
+        { eauto. }
+        { rewrite t_update_eq. rewrite eval_unused_update; auto. }
+      * rewrite SYNC in PC. clarify. src_facts SRC.
+        eapply bcc_stay; [tcomp|tcomp|].
+        eapply match_cfgs_ext_mem1; [eauto|reflexivity|eauto|..].
+        { eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+          rewrite t_update_neq by discriminate. auto. }
+        { eauto. }
+        { rewrite t_update_eq. rewrite eval_unused_update; auto. }
+      * rewrite SYNC in PC. clarify. src_facts SRC.
+        eapply bcc_stay; [tcomp|tcomp|].
+        eapply match_cfgs_ext_div1; eauto.
+        { eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+          rewrite t_update_neq by discriminate. auto. }
+        { rewrite t_update_eq. rewrite eval_unused_update; auto; ss; splits; auto; discriminate. }
+      * rewrite SYNC in PC. clarify. src_facts SRC.
+        eapply bcc_stay; [tcomp|tcomp|].
+        eapply match_cfgs_ext_br; eauto.
+        { eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+          rewrite t_update_neq by discriminate. auto. }
+        { rewrite t_update_eq. rewrite eval_unused_update; auto; ss; splits; auto; discriminate. }
+      * rewrite SYNC in PC. clarify. src_facts SRC.
         eapply bcc_stay; [tcomp|tcomp|].
         eapply match_cfgs_ext_call; eauto.
-        { inv REG. eapply Rsync1_Rsync.
-          - eapply Rsync1_upd_tgt; eauto.
-          - rewrite t_update_neq; eauto. ii; clarify. }
-        { rewrite t_update_eq. rewrite eval_unused_update; eauto.
-          exploit unused_prog_lookup; try eapply UNUSED2; eauto. i. ss. }
-    (* div *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI. inv MATCH.
-      exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-      exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-      exploit wf_prog_lookup; eauto. intros WFI. ss. des.
-      eapply bcc_step with (ds_s := []) (os_s := [ODiv v1 v2])
-        (ic2 := S_Running ((pc+1, x !-> res; r, m), sb, ms));
-        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
-      1-2: eapply eval_masked_nat; eauto.
-      dup REG. destruct REG0 as [REGX MSF].
-      econs. econs; eauto.
-      { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
-      { eapply Rsync1_Rsync.
-        - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. i. subst res. destruct v2; ss.
-        - rewrite t_update_neq; eauto. }
-    (* branch *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI; [inv MATCH|].
-      rewrite SYNC in PC. clarify.
-      exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-      exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-      exploit wf_prog_lookup; eauto. intros WFI. ss. des.
-      exploit eval_masked_nat; try eapply H8; eauto. intros N'.
-      dup REG. destruct REG0 as [REGX MSF].
-      eapply bcc_step with (ds_s := [DBranch b']) (os_s := [OBranch (not_zero n)])
-        (ic2 := S_Running (((if b' then (l0, 0) else pc+1), r, m), sb, ms || negb (Bool.eqb (not_zero n) b')));
-        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
-      destruct b'.
-      * destruct pc' as [fl fo]. eapply match_cfgs_ext_br_true1; eauto.
-        { ss. rewrite IN. ss. }
-        { clear -H8 MSF. simpl in H8 |- *. rewrite MSF in *. destruct ms; ss.
-          destruct (eval r' e0); ss. clarify. destruct n; ss. }
-        { ss. rewrite IN. ss. }
-        { eapply Rsync1_mono; [eapply Rsync_Rsync1; eauto|]. i. subst. ss. }
-      * eapply match_cfgs_ext_br_false; eauto.
-        { clear -H8 MSF. simpl in H8 |- *. rewrite MSF in *. destruct ms; ss.
-          destruct (eval r' e0); ss. clarify. destruct n; ss. }
-        { eapply Rsync1_mono; [eapply Rsync_Rsync1; eauto|]. i. subst. ss. }
+        { eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+          rewrite t_update_neq by discriminate. auto. }
+        { rewrite t_update_eq. rewrite eval_unused_update; auto; ss; splits; auto; discriminate. }
     (* jump *)
     + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI. inv MATCH.
       exploit wf_prog_lookup; eauto. intros WFI. ss.
@@ -3545,124 +3674,185 @@ Proof.
       eapply bcc_step with (ic2 := S_Running (((l, 0), r, m), sb, ms));
         [econs; eauto|tcomp|tcomp|ss; econs|].
       econs. econs; eauto. eapply pc_sync_entry; eauto.
-    (* load *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI.
-      * inv MATCH.
-        exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-        exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-        exploit wf_prog_lookup; eauto. intros WFI. ss. des.
-        exploit eval_masked_nat; try eapply H8; eauto. intros N'. ss.
-        exploit Msync_nth; eauto. intros (v & NTH & VM).
-        eapply bcc_step with (ds_s := []) (os_s := [OLoad n])
-          (ic2 := S_Running ((pc+1, x !-> v; r, m), sb, false));
-          [econs; eauto|tcomp|tcomp|ss; repeat econs|].
-        dup REG. destruct REG0 as [REGX MSF].
-        econs. econs; eauto.
-        { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
-        { eapply Rsync1_Rsync.
-          - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. auto.
-          - rewrite t_update_neq; eauto. }
-      * rewrite SYNC in PC. clarify.
-        dup REG. destruct REG0 as [REGX MSF].
-        exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. intros VSP.
-        ss. unfold to_nat in H8. des_ifs.
-        eapply bcc_stay; [tcomp|tcomp|].
-        eapply match_cfgs_ext_ret1; eauto.
-        { eapply Rsync1_Rsync.
-          - eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|]. auto.
-          - rewrite t_update_neq; eauto. ii; clarify. }
-        { unfold val_match in VSP. des_ifs. }
-    (* load misspec *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI.
-      * inv MATCH.
-        exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-        exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-        exploit wf_prog_lookup; eauto. intros WFI. ss. des.
-        exploit eval_masked_nat; try eapply H8; eauto. intros N'. ss. clarify.
-        eapply bcc_step with (ds_s := []) (os_s := [OLoad 0])
-          (ic2 := S_Running ((pc+1, x !-> sb ! 0; r, m), sb, true));
-          [econs; eauto|tcomp|tcomp|ss; repeat econs|].
-        dup REG. destruct REG0 as [REGX MSF].
-        econs. econs; eauto.
-        { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
-        { eapply Rsync1_Rsync.
-          - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. i. des; clarify.
-            exploit (sp_write_src p _ _ SPW SRC); [reflexivity|]. intros (k & [EQ|EQ]); inv EQ.
-          - rewrite t_update_neq; eauto. }
-      * rewrite SYNC in PC. clarify.
-        dup REG. destruct REG0 as [REGX MSF].
-        exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. intros VSP.
-        ss. unfold to_nat in H8. des_ifs.
-        eapply bcc_stay; [tcomp|tcomp|].
-        eapply match_cfgs_ext_ret1; eauto.
-        { eapply Rsync1_Rsync.
-          - eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|]. auto.
-          - rewrite t_update_neq; eauto. ii; clarify. }
-        { unfold val_match in VSP. des_ifs. }
-        { clarify. }
-    (* store *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI. inv MATCH.
-      exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-      exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-      exploit wf_prog_lookup; eauto. intros WFI. ss. des.
-      exploit eval_masked_nat; try eapply H8; eauto. intros N'. ss.
-      eapply bcc_step with (ds_s := []) (os_s := [OStore n])
-        (ic2 := S_Running ((pc+1, r, upd_mem n m (eval r e')), n !-> eval r e'; sb, false));
-        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
-      econs. econs; eauto.
-      { eapply pc_sync_next_simple; eauto; ss; ii; ss. }
-      { eapply Msync_upd; eauto.
-        eapply (eval_regs_eq p); [eauto | eauto | apply wf_expr_wf_exp; auto | eapply Rsync_Rsync1; eauto]. }
-    (* store misspec *)
-    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI. inv MATCH.
-      exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-      exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-      exploit wf_prog_lookup; eauto. intros WFI. ss. des.
-      exploit eval_masked_nat; try eapply H8; eauto. intros N'. ss. clarify.
-      eapply bcc_step with (ds_s := []) (os_s := [OStore 0])
-        (ic2 := S_Running ((pc+1, r, m), 0 !-> eval r e'; sb, true));
-        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
-      econs. econs; eauto.
-      eapply pc_sync_next_simple; eauto; ss; ii; ss.
+    (* load: ret masking *)
+    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI; [inv MATCH|].
+      rewrite SYNC in PC. clarify.
+      dup REG. destruct REG0 as [REGX MSF].
+      exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. intros VSP.
+      match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      ss. unfold to_nat in TN. des_ifs.
+      eapply bcc_stay; [tcomp|tcomp|].
+      eapply match_cfgs_ext_ret1; eauto.
+      { eapply Rsync1_Rsync.
+        - eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|]. auto.
+        - rewrite t_update_neq; eauto. ii; clarify. }
+      { unfold val_match in VSP. des_ifs. }
+    (* load misspec: ret masking *)
+    + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI; [inv MATCH|].
+      rewrite SYNC in PC. clarify.
+      dup REG. destruct REG0 as [REGX MSF].
+      exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. intros VSP.
+      match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      ss. unfold to_nat in TN. des_ifs.
+      eapply bcc_stay; [tcomp|tcomp|].
+      eapply match_cfgs_ext_ret1; eauto.
+      { eapply Rsync1_Rsync.
+        - eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|]. auto.
+        - rewrite t_update_neq; eauto. ii; clarify. }
+      { unfold val_match in VSP. des_ifs. }
+      { clarify. }
     (* exit *)
     + exploit tgt_inv; eauto. intros (si & SRC & MI). inv MI. inv MATCH.
       eapply bcc_step with (ic2 := S_Term); [econs; eauto|tcomp|tcomp|ss; econs|econs].
   (* procedure entry - ctarget *)
   - inv TGT; rewrite CT1 in *; clarify.
     eapply bcc_stay; [destruct ct; tcomp|destruct ct; tcomp|].
+    exploit head_call_target; eauto. i. des. clarify.
     eapply match_cfgs_ext_ct2; eauto.
-    exploit head_call_target; eauto. i. des; clarify; eauto.
-  (* procedure entry - msf update *)
+  (* procedure entry - mask computation *)
   - inv TGT; rewrite CT2 in *; clarify.
     eapply bcc_stay; [tcomp|tcomp|].
+    eapply match_cfgs_ext_msf; eauto.
+    all: try (rewrite (pc_sync_proc_entry p l blk WFP CT); reflexivity).
+    all: try (eapply Rsync1_upd_tgt; eauto; fail).
+    all: rewrite eval_mask_ite; auto.
+  (* msf update *)
+  - inv TGT; rewrite TO in *; clarify.
+    eapply bcc_stay; [tcomp|tcomp|].
     econs. econs; eauto.
-    + unfold pc_sync. simpl. rewrite nth_error_map. rewrite CT. destruct blk.
-      { destruct WFP as (_ & H0 & _). rewrite Forall_forall in H0. eapply nth_error_In in CT.
-        eapply H0 in CT. red in CT. des; ss. }
-      simpl. eauto.
-    + eapply Rsync1_Rsync.
-      * eapply Rsync1_upd_tgt; eauto.
-      * rewrite t_update_eq. eauto.
+    eapply Rsync1_Rsync.
+    + eapply Rsync1_upd_tgt; eauto.
+    + rewrite t_update_eq. eauto.
+  (* load/store - mask update *)
+  - destruct i; inv ADDR; src_inv_at INST;
+      src_facts INST; dup REG; destruct REG0 as [REGX MSF];
+      inv TGT; rewrite NXT1 in *; clarify;
+      (eapply bcc_stay; [tcomp|tcomp|]);
+      (eapply match_cfgs_ext_mem2; [eauto|reflexivity|eauto|..]).
+    all: try (eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|];
+              rewrite t_update_neq by discriminate; auto; fail).
+    all: try eauto.
+    all: rewrite t_update_eq; rewrite eval_unused_update; auto;
+         simpl; rewrite MSF, MASK; destruct ms; auto.
+  (* load/store - memory access *)
+  - destruct i as [ | | | | | x e' | e' a | | | | ]; inv ADDR; src_inv_at INST;
+      src_facts INST; dup REG; destruct REG0 as [REGX MSF];
+      inv TGT; rewrite NXT2 in *; clarify.
+    (* load *)
+    + match goal with H: fetch p _ = Some (ILoad ?y _) |- _ => rename y into x end.
+      match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      simpl in TN. rewrite MASK in TN.
+      exploit (eval_masked_addr p r r' false); eauto. intros N'. ss.
+      exploit Msync_nth; eauto. intros (v & NTH & VM).
+      eapply bcc_step with (ds_s := []) (os_s := [OLoad n])
+        (ic2 := S_Running ((pc+1, x !-> v; r, m), sb, false));
+        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
+      econs. econs; eauto.
+      { eapply pc_sync_next3; eauto; ss; ii; ss. }
+      { eapply Rsync1_Rsync.
+        - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. auto.
+        - rewrite t_update_neq; eauto. }
+    (* load misspec *)
+    + match goal with H: fetch p _ = Some (ILoad ?y _) |- _ => rename y into x end.
+      match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      simpl in TN. rewrite MASK in TN. ss. clarify.
+      eapply bcc_step with (ds_s := []) (os_s := [OLoad 0])
+        (ic2 := S_Running ((pc+1, x !-> sb ! 0; r, m), sb, true));
+        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
+      econs. econs; eauto.
+      { eapply pc_sync_next3; eauto; ss; ii; ss. }
+      { eapply Rsync1_Rsync.
+        - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. i. des; clarify.
+          exploit (sp_write_src p _ _ SPW INST); [reflexivity|]. intros (k & [EQ|EQ]); inv EQ.
+        - rewrite t_update_neq; eauto. }
+    (* store *)
+    + match goal with H: fetch p _ = Some (IStore _ ?y) |- _ => rename y into a end.
+      match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      simpl in TN. rewrite MASK in TN.
+      exploit (eval_masked_addr p r r' false); eauto. intros N'. ss.
+      eapply bcc_step with (ds_s := []) (os_s := [OStore n])
+        (ic2 := S_Running ((pc+1, r, upd_mem n m (eval r a)), n !-> eval r a; sb, false));
+        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
+      econs. econs; eauto.
+      { eapply pc_sync_next3; eauto; ss; ii; ss. }
+      { eapply Msync_upd; eauto.
+        assert (VA: val_match p (eval_op r a) (eval_op r' a)).
+        { eapply eval_op_regs_eq; eauto.
+          all: try (apply wf_oper_wf_operand; auto).
+          all: try (eapply Rsync_Rsync1; eauto). }
+        exact VA. }
+    (* store misspec *)
+    + match goal with H: fetch p _ = Some (IStore _ ?y) |- _ => rename y into a end.
+      match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      simpl in TN. rewrite MASK in TN. ss. clarify.
+      eapply bcc_step with (ds_s := []) (os_s := [OStore 0])
+        (ic2 := S_Running ((pc+1, r, m), 0 !-> eval r a; sb, true));
+        [econs; eauto|tcomp|tcomp|ss; repeat econs|].
+      econs. econs; eauto.
+      eapply pc_sync_next3; eauto; ss; ii; ss.
+  (* div - first operand masked *)
+  - src_inv_at DIV. src_facts DIV. dup REG. destruct REG0 as [REGX MSF].
+    inv TGT; rewrite NXT1 in *; clarify.
+    eapply bcc_stay; [tcomp|tcomp|].
+    eapply match_cfgs_ext_div2; eauto.
+    + eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+      rewrite t_update_neq by discriminate. auto.
+    + rewrite t_update_neq by discriminate. rewrite MASK.
+      rewrite eval_unused_update; auto; ss; splits; auto; discriminate.
+    + rewrite t_update_eq. rewrite eval_unused_update; auto; ss; splits; auto; discriminate.
+  (* div *)
+  - src_inv_at DIV. src_facts DIV. dup REG. destruct REG0 as [REGX MSF].
+    inv TGT; rewrite NXT2 in *; clarify.
+    match goal with H: to_nat (eval r' _) = Some v1 |- _ => rename H into T1 end.
+    match goal with H: to_nat (eval r' _) = Some v2 |- _ => rename H into T2 end.
+    match goal with H: fetch p _ = Some (IDiv ?y _ _) |- _ => rename y into x end.
+    simpl in T1, T2. rewrite MASK in T1. rewrite MASK2 in T2.
+    eapply bcc_step with (ds_s := []) (os_s := [ODiv v1 v2])
+      (ic2 := S_Running ((pc+1, x !-> res; r, m), sb, ms));
+      [econs; eauto|tcomp|tcomp|ss; repeat econs|].
+    1-2: eapply eval_masked_nat; eauto.
+    econs. econs; eauto.
+    { eapply pc_sync_next3; eauto; ss; ii; ss. }
+    { eapply Rsync1_Rsync.
+      - eapply Rsync1_upd; [eapply Rsync_Rsync1; eauto|]. i. subst res. destruct v2; ss.
+      - rewrite t_update_neq; eauto. }
+  (* branch *)
+  - src_inv_at BR. src_facts BR. dup REG. destruct REG0 as [REGX MSF].
+    inv TGT; rewrite NXT1 in *; clarify.
+    match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+    simpl in TN. dup TN. rewrite MASK in TN0.
+    exploit eval_masked_nat; try eapply TN0; eauto. intros N'.
+    eapply bcc_step with (ds_s := [DBranch b']) (os_s := [OBranch (not_zero n)])
+      (ic2 := S_Running (((if b' then (l, 0) else pc+1), r, m), sb, ms || negb (Bool.eqb (not_zero n) b')));
+      [econs; eauto|tcomp|tcomp|ss; repeat econs|].
+    destruct b'.
+    + eapply match_cfgs_ext_br_true1; eauto.
+      { ss. rewrite IN. ss. }
+      { simpl. rewrite TN. rewrite MSF. destruct ms, (not_zero n); ss. }
+      { ss. rewrite IN. ss. }
+      { eapply Rsync1_mono; [eapply Rsync_Rsync1; eauto|]. i. subst. ss. }
+    + eapply match_cfgs_ext_br_false; eauto.
+      { simpl. rewrite TN. rewrite MSF. destruct ms, (not_zero n); ss. }
+      { eapply Rsync1_mono; [eapply Rsync_Rsync1; eauto|]. i. subst. ss. }
   (* call *)
-  - inv TGT; rewrite TCALL in *; clarify.
+  - src_inv_at CALL. src_facts CALL. dup REG. destruct REG0 as [REGX MSF].
+    inv TGT; rewrite IN in *; clarify.
     + match goal with H: to_fp (eval r' _) = Some _ |- _ => rename H into TFP end.
       match goal with H: r' ! sp = N _ |- _ => rename H into RSP end.
-      exploit unused_prog_lookup; try eapply UNUSED1; eauto. intros U1.
-      exploit unused_prog_lookup; try eapply UNUSED2; eauto. intros U2.
-      exploit wf_prog_lookup; eauto. intros WFI. ss.
-      dup REG. destruct REG0 as [REGX MSF].
-      assert (EV': eval r' fp = FP l).
-      { simpl in TFP. rewrite MSF in TFP. ss. unfold to_fp in TFP. des_ifs. }
-      exploit (eval_regs_eq p r r' fp);
-        [eauto|eauto|apply wf_expr_wf_exp; auto|eapply Rsync_Rsync1; eauto|].
-      rewrite EV'. intros VFP.
+      assert (EV': eval r' a = FP l).
+      { simpl in TFP. rewrite MS in TFP. simpl in TFP. rewrite MSF in TFP. ss. unfold to_fp in TFP. des_ifs. }
+      assert (VFP: val_match p (eval r a) (eval r' a)).
+      { eapply eval_regs_eq; eauto.
+        all: try (apply wf_expr_wf_exp; simpl; auto).
+        all: try (eapply Rsync_Rsync1; eauto). }
+      rewrite EV' in VFP.
       exploit val_match_fp_inv; eauto. intros (l_src & EV & VML).
       exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. rewrite RSP. intros VSP.
       eapply val_match_n_inv in VSP.
-      assert (CTD: (uslh_prog p)[[pc'0]] = Some <{{ ctarget }}> \/ (uslh_prog p)[[pc'0]] <> Some <{{ ctarget }}>).
-      { destruct ((uslh_prog p)[[pc'0]]) as [ [] | ]; try (right; ii; clarify; fail); auto. }
+      assert (CTD: (uslh_prog p)[[pc']] = Some <{{ ctarget }}> \/ (uslh_prog p)[[pc']] <> Some <{{ ctarget }}>).
+      { destruct ((uslh_prog p)[[pc']]) as [ [] | ]; try (right; ii; clarify; fail); auto. }
       destruct CTD as [CTD|CTD].
-      * exploit ctarget_src; eauto. intros (l0 & blk & PC0 & BLK). subst pc'0.
+      * exploit ctarget_src; eauto. intros (l0 & blk & PC0 & BLK). subst pc'.
         assert (MSEQ: ((l0 =? fst l_src) && (0 =? snd l_src))%nat = ((l0 =? fst l) && (0 =? snd l))%nat)
           by (eapply val_match_fp_entry; eauto).
         eapply bcc_step with (ds_s := [DCall (l0, 0)]) (os_s := [OCall l_src sp_val])
@@ -3679,15 +3869,16 @@ Proof.
             [eauto|eauto
             |eapply Rsync1_upd; [|ss]; eapply Rsync1_mono; [eapply Rsync_Rsync1; eauto|]; i; clarify
             |eapply Msync_upd; eauto; eapply val_match_ret_addr; eauto|].
-          simpl. rewrite t_update_neq by discriminate. rewrite MS.
-          rewrite t_update_neq by discriminate. simpl. rewrite MSF. simpl. rewrite EV'.
-          destruct l as [a b]. ss. rewrite (Nat.eqb_sym a l0).
-          destruct (l0 =? a)%nat; destruct b; ss. }
-      * eapply bcc_step with (ds_s := [DCall pc'0]) (os_s := [OCall l_src sp_val]) (ic2 := S_Fault).
+          unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite MS.
+          rewrite t_update_neq by discriminate. simpl. rewrite MSF. simpl.
+          change (eval_op r' a) with (eval r' a). rewrite EV'.
+          destruct l as [a0 b]. ss. rewrite (Nat.eqb_sym a0 l0).
+          destruct (l0 =? a0)%nat; destruct b; ss. }
+      * eapply bcc_step with (ds_s := [DCall pc']) (os_s := [OCall l_src sp_val]) (ic2 := S_Fault).
         { eapply ISMI_Call_F; eauto.
           - rewrite EV. ss.
           - intros _. destruct MSC as [_ TOP]. rewrite TOP. assumption.
-          - i. destruct blk as [b0 bb]. destruct bb; auto. right. ii. destruct pc'0; ss. subst.
+          - i. destruct blk as [b0 bb]. destruct bb; auto. right. ii. destruct pc'; ss. subst.
             eapply CTD. eapply ctarget_exists; eauto. }
         { tcomp. }
         { tcomp. }
@@ -3695,16 +3886,15 @@ Proof.
         { econs. auto. }
     + match goal with H: to_fp (eval r' _) = Some _ |- _ => rename H into TFP end.
       match goal with H: r' ! sp = N _ |- _ => rename H into RSP end.
-      dup REG. destruct REG0 as [REGX MSF].
       assert (L00: l = (0, 0)).
-      { simpl in TFP. rewrite MSF in TFP. ss. clarify. }
+      { simpl in TFP. rewrite MS in TFP. simpl in TFP. rewrite MSF in TFP. ss. clarify. }
       subst l.
       exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. rewrite RSP. intros VSP.
       eapply val_match_n_inv in VSP.
-      assert (CTD: (uslh_prog p)[[pc'0]] = Some <{{ ctarget }}> \/ (uslh_prog p)[[pc'0]] <> Some <{{ ctarget }}>).
-      { destruct ((uslh_prog p)[[pc'0]]) as [ [] | ]; try (right; ii; clarify; fail); auto. }
+      assert (CTD: (uslh_prog p)[[pc']] = Some <{{ ctarget }}> \/ (uslh_prog p)[[pc']] <> Some <{{ ctarget }}>).
+      { destruct ((uslh_prog p)[[pc']]) as [ [] | ]; try (right; ii; clarify; fail); auto. }
       destruct CTD as [CTD|CTD].
-      * exploit ctarget_src; eauto. intros (l0 & blk & PC0 & BLK). subst pc'0.
+      * exploit ctarget_src; eauto. intros (l0 & blk & PC0 & BLK). subst pc'.
         eapply bcc_step with (ds_s := [DCall (l0, 0)]) (os_s := [OCall (0, 0) sp_val])
           (ic2 := S_Running (((l0, 0), sp !-> N (S sp_val); r, m), S sp_val !-> FP (pc + 1); sb, true)).
         { eapply ISMI_Call_Misspec; eauto. }
@@ -3713,11 +3903,11 @@ Proof.
         { ss. repeat econs; ss. }
         { eapply match_cfgs_ext_ct1;
             [eauto|eauto|eapply Rsync1_upd; [|ss]; eapply Rsync_Rsync1; eauto|eauto|].
-          simpl. rewrite t_update_neq by discriminate. rewrite MS.
+          unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite MS.
           rewrite t_update_neq by discriminate. simpl. rewrite MSF. simpl. des_ifs. }
-      * eapply bcc_step with (ds_s := [DCall pc'0]) (os_s := [OCall (0, 0) sp_val]) (ic2 := S_Fault).
+      * eapply bcc_step with (ds_s := [DCall pc']) (os_s := [OCall (0, 0) sp_val]) (ic2 := S_Fault).
         { eapply ISMI_Call_F; eauto; [intros X; discriminate X|].
-          i. destruct blk as [b0 bb]. destruct bb; auto. right. ii. destruct pc'0; ss. subst.
+          i. destruct blk as [b0 bb]. destruct bb; auto. right. ii. destruct pc'; ss. subst.
           eapply CTD. eapply ctarget_exists; eauto. }
         { tcomp. }
         { tcomp. }
@@ -3742,41 +3932,49 @@ Proof.
       destruct WFI as [_ WFL].
     all: unfold wf_lbl in WFL; des_ifs; eapply pc_sync_entry; eauto.
   (* branch false - msf update *)
-  - inv TGT; rewrite TO in *; clarify.
-    exploit tgt_inv; try eapply FROM; eauto. intros (si & SRC & MI).
-    inv MI; [inv MATCH|]. clarify.
+  - src_inv_at BR.
+    inv TGT; rewrite NXT2 in *; clarify.
     eapply bcc_stay; [tcomp|tcomp|].
     econs. econs; eauto.
-    + rewrite (pc_sync_next' _ _ _ _ WFP SYNC SRC (fun H => H)).
-      destruct pc'. ss. rewrite <- add_assoc. reflexivity.
+    + eapply pc_sync_next3; eauto; ss; ii; ss.
     + eapply Rsync1_Rsync.
       * eapply Rsync1_upd_tgt; eauto.
       * rewrite t_update_eq. eauto.
-  - exploit src_inv; try eapply RET; eauto. intros (ti & TI & MI).
-    inv MI; [inv SIMPL|]. rewrite SYNC in PC. clarify.
+  (* ret - mask the return address *)
+  - src_inv_at RET.
     dup REG. destruct REG0 as [REGX MSF].
-    exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. rewrite SP. intros VSP.
     inv TGT; rewrite NXT1 in *; clarify.
-    + match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
-      simpl in TN. destruct (r' ! sp) eqn:RSP; ss. clarify.
-      eapply bcc_stay; [tcomp|tcomp|].
-      eapply match_cfgs_ext_ret2; eauto.
-      { eapply Msync_upd_same; eauto. simpl. rewrite MSF. ss. eapply CALLEE; eauto. }
-      { i; clarify. }
-    + match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
-      simpl in TN. destruct (r' ! sp) eqn:RSP; ss. clarify.
-      eapply bcc_stay; [tcomp|tcomp|].
-      eapply match_cfgs_ext_ret2; eauto.
-      i. rewrite t_update_eq. simpl. rewrite MSF. ss.
-  - exploit src_inv; try eapply RET; eauto. intros (ti & TI & MI).
-    inv MI; [inv SIMPL|]. rewrite SYNC in PC. clarify.
+    eapply bcc_stay; [tcomp|tcomp|].
+    eapply match_cfgs_ext_ret2; eauto.
+    + eapply Rsync1_Rsync; [eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|auto]|].
+      rewrite t_update_neq by discriminate. auto.
+    + rewrite t_update_eq. simpl. rewrite MSF.
+      destruct ms; auto; rewrite t_update_neq by discriminate; eauto.
+  (* ret - store the masked return address *)
+  - src_inv_at RET.
     dup REG. destruct REG0 as [REGX MSF].
     exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. rewrite SP. intros VSP.
     inv TGT; rewrite NXT2 in *; clarify.
     + match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
       simpl in TN. destruct (r' ! sp) eqn:RSP; ss. clarify.
       eapply bcc_stay; [tcomp|tcomp|].
-      eapply match_cfgs_ext_ret3;
+      eapply match_cfgs_ext_ret3; eauto.
+      { eapply Msync_upd_same; eauto. }
+      { i; clarify. }
+    + match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      simpl in TN. destruct (r' ! sp) eqn:RSP; ss. clarify.
+      eapply bcc_stay; [tcomp|tcomp|].
+      eapply match_cfgs_ext_ret3; eauto.
+      i. rewrite t_update_eq. simpl. auto.
+  (* ret - reload the return address *)
+  - src_inv_at RET.
+    dup REG. destruct REG0 as [REGX MSF].
+    exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. rewrite SP. intros VSP.
+    inv TGT; rewrite NXT3 in *; clarify.
+    + match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
+      simpl in TN. destruct (r' ! sp) eqn:RSP; ss. clarify.
+      eapply bcc_stay; [tcomp|tcomp|].
+      eapply match_cfgs_ext_ret4;
         [eauto|eauto| |eauto|eauto|ss; rewrite t_update_eq; auto].
       eapply Rsync1_Rsync.
       * eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|]. auto.
@@ -3784,16 +3982,16 @@ Proof.
     + match goal with H: to_nat (eval r' _) = Some _ |- _ => rename H into TN end.
       simpl in TN. destruct (r' ! sp) eqn:RSP; ss. clarify.
       eapply bcc_stay; [tcomp|tcomp|].
-      eapply match_cfgs_ext_ret3;
+      eapply match_cfgs_ext_ret4;
         [eauto|eauto| |eauto|eauto|ss; rewrite t_update_eq; split; auto].
       eapply Rsync1_Rsync.
       * eapply Rsync1_upd_tgt; [eapply Rsync_Rsync1; eauto|]. auto.
       * rewrite t_update_neq; eauto. ii; clarify.
-  - exploit src_inv; try eapply RET; eauto. intros (ti & TI & MI).
-    inv MI; [inv SIMPL|]. rewrite SYNC in PC. clarify.
+  (* ret *)
+  - src_inv_at RET.
     dup REG. destruct REG0 as [REGX MSF].
     exploit Rsync1_sp; [eapply Rsync_Rsync1; eauto|]. rewrite SP. intros VSP.
-    inv TGT; rewrite NXT3 in *; clarify.
+    inv TGT; rewrite NXT4 in *; clarify.
     + match goal with H: wf_ret (uslh_prog p) _ |- _ => rename H into WFR end.
       match goal with H: r' ! sp = N _ |- _ => rename H into RSP end.
       match goal with H: nth_error (memory m') _ = Some (FP _) |- _ => rename H into NTH end.
@@ -3807,22 +4005,22 @@ Proof.
       assert (exists o', ot = o' + 2) as [o' ->] by (exists (ot - 2); lia).
       replace (o' + 2 - 2) with o' in PCS by lia.
       assert (VR: val_match p (FP (lt, S o_src)) (FP (lt, o' + 2))) by (ss; auto).
-      assert (MSEQ: ((fst ra =? lt) && (snd ra =? S o_src))%nat = ((fst pc'0 =? lt) && (snd pc'0 =? o' + 2))%nat)
-        by (exact (val_match_fp_eqb p ra pc'0 (lt, S o_src) (lt, o' + 2) VRA VR)).
+      assert (MSEQ: ((fst ra =? lt) && (snd ra =? S o_src))%nat = ((fst pc' =? lt) && (snd pc' =? o' + 2))%nat)
+        by (exact (val_match_fp_eqb p ra pc' (lt, S o_src) (lt, o' + 2) VRA VR)).
       eapply bcc_step with (ds_s := [DRet (Some (lt, S o_src))]) (os_s := [ORet ra spv])
-        (ic2 := S_Running (((lt, S o_src), sp !-> N (spv - 1); r, m), sb, negb ((fst pc'0 =? lt) && (snd pc'0 =? o' + 2))%nat)).
+        (ic2 := S_Running (((lt, S o_src), sp !-> N (spv - 1); r, m), sb, negb ((fst pc' =? lt) && (snd pc' =? o' + 2))%nat)).
       { eapply ISMI_Ret_Dir; eauto.
         - eapply ideal_safe_ret_bound; eauto.
         - ss. rewrite MSEQ. auto. }
       { tcomp. rewrite (ret_unsync_ret_sync p (lt, S o_src) (lt, o' + 2) RS). reflexivity. }
       { tcomp. }
       { ss. repeat econs; ss. }
-      { eapply match_cfgs_ext_ret4 with (e := e);
-          [replace (S o_src - 1) with o_src by lia; exact PCS|exact CALLSRC|lia|exact TOS| |eauto| ].
+      { eapply match_cfgs_ext_ret5 with (e := e);
+          [replace (S o_src - 1) with o_src by lia; exact PCS|exact CALLSRC|lia| |eauto| ].
         - eapply Rsync1_upd; [|ss]. eapply Rsync1_mono; [eapply Rsync_Rsync1; eauto|]. i; clarify.
-        - simpl. rewrite t_update_neq by discriminate. rewrite <- CALLEE.
+        - unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite <- CALLEE.
           rewrite t_update_neq by discriminate. rewrite MSF. ss.
-          destruct ((fst pc'0 =? lt) && (snd pc'0 =? o' + 2))%nat eqn:E; ss. }
+          destruct ((fst pc' =? lt) && (snd pc' =? o' + 2))%nat eqn:E; ss. }
     + match goal with H: r' ! sp = N _ |- _ => rename H into RSP end.
       match goal with H: nth_error (memory m') _ = Some (FP _) |- _ => rename H into NTH end.
       rewrite RSP in VSP. simpl in VSP. subst sp_val.
@@ -3831,7 +4029,7 @@ Proof.
       exploit val_match_fp_inv; eauto. intros (ra & ? & VRA). subst v.
       assert (VRA' := VRA).
       destruct ra as [la oa]. destruct oa as [|k].
-      * unfold val_match in VRA. destruct pc'0 as [la' oa']. cbn [Nat.eqb] in VRA.
+      * unfold val_match in VRA. destruct pc' as [la' oa']. cbn [Nat.eqb] in VRA.
         destruct VRA as [EQL EQO]. subst la' oa'.
         destruct (nth_error p la) as [ [blk [|] ] | ] eqn:BLK.
         { eapply bcc_step with (ds_s := [DRet None]) (os_s := [ORet (la, 0) spv])
@@ -3842,7 +4040,7 @@ Proof.
           { ss. repeat econs; ss. }
           { eapply match_cfgs_ext_ct1; [eauto|eapply ctarget_exists; eauto| |eauto| ].
             - eapply Rsync1_upd; [|ss]. eapply Rsync_Rsync1; eauto.
-            - simpl. rewrite t_update_neq by discriminate. rewrite <- CALLEE.
+            - unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite <- CALLEE.
               rewrite t_update_neq by discriminate. rewrite MSF. ss.
               rewrite! Nat.eqb_refl. ss. } }
         { eapply bcc_step with (ds_s := [DRet None]) (os_s := [ORet (la, 0) spv])
@@ -3860,29 +4058,27 @@ Proof.
           intros (inst&CONTRA). unfold fetch in CONTRA.
           simpl in CONTRA. rewrite BLK in CONTRA.
           discriminate. }
-      * destruct pc'0 as [la0 oa0]. unfold val_match in VRA. cbn [Nat.eqb] in VRA.
+      * destruct pc' as [la0 oa0]. unfold val_match in VRA. cbn [Nat.eqb] in VRA.
         exploit ret_sync_inv; eauto. intros (e & la' & ok & CALLK & PCK & EQ).
         injection EQ as -> ->.
-        exploit src_inv; try eapply CALLK; eauto. intros (ti2 & TI2 & MI2).
-        inv MI2; [inv SIMPL|]. rewrite SYNC0 in PCK. injection PCK as PCK. subst tpc.
         eapply bcc_step with (ds_s := [DRet None]) (os_s := [ORet (la, S k) spv])
           (ic2 := S_Running (((la, S k), sp !-> N (spv - 1); r, m), sb, false)).
         { eapply ISMI_Ret_Step; eauto. eapply ideal_safe_ret_bound; eauto. }
         { tcomp. }
         { tcomp. }
         { ss. repeat econs; ss. }
-        { eapply match_cfgs_ext_ret4 with (e := e);
-            [replace (S k - 1) with k by lia; exact SYNC0
-            |replace (S k - 1) with k by lia; exact CALLK|lia|exact IN'| |eauto| ].
+        { eapply match_cfgs_ext_ret5 with (e := e);
+            [replace (S k - 1) with k by lia; exact PCK
+            |replace (S k - 1) with k by lia; exact CALLK|lia| |eauto| ].
           - eapply Rsync1_upd; [|ss]. eapply Rsync_Rsync1; eauto.
-          - simpl. rewrite t_update_neq by discriminate. rewrite <- CALLEE.
+          - unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite <- CALLEE.
             rewrite t_update_neq by discriminate. rewrite MSF. ss.
             rewrite! Nat.eqb_refl. ss. }
     + match goal with H: wf_ret (uslh_prog p) _ |- _ => rename H into WFR end.
       match goal with H: r' ! sp = N _ |- _ => rename H into RSP end.
       match goal with H: sb' ! _ = FP _ |- _ => rename H into SBV end.
       rewrite RSP in VSP. simpl in VSP. subst sp_val.
-      destruct CALLEE as [SLOT CALLEE]. rewrite SLOT in SBV. injection SBV as SBV. subst pc'0.
+      destruct CALLEE as [SLOT CALLEE]. rewrite SLOT in SBV. injection SBV as SBV. subst pc'.
       exploit wf_ret_uslh_src; eauto. intros (o_src & WFRS & RS & PCS & TOS & GE2).
       dup WFRS. destruct WFRS0 as [_ [e [CALLSRC _] ] ].
       destruct pc'' as [lt ot]. simpl in RS, PCS, TOS, GE2, CALLSRC.
@@ -3894,15 +4090,15 @@ Proof.
       { tcomp. rewrite (ret_unsync_ret_sync p (lt, S o_src) (lt, o' + 2) RS). reflexivity. }
       { tcomp. }
       { ss. repeat econs; ss. }
-      { eapply match_cfgs_ext_ret4 with (e := e);
-          [replace (S o_src - 1) with o_src by lia; exact PCS|exact CALLSRC|lia|exact TOS| |eauto| ].
+      { eapply match_cfgs_ext_ret5 with (e := e);
+          [replace (S o_src - 1) with o_src by lia; exact PCS|exact CALLSRC|lia| |eauto| ].
         - eapply Rsync1_upd; [|ss]. eapply Rsync_Rsync1; eauto.
-        - simpl. rewrite t_update_neq by discriminate. rewrite CALLEE.
+        - unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite CALLEE.
           rewrite t_update_neq by discriminate. rewrite MSF. ss. des_ifs. }
     + match goal with H: r' ! sp = N _ |- _ => rename H into RSP end.
       match goal with H: sb' ! _ = FP _ |- _ => rename H into SBV end.
       rewrite RSP in VSP. simpl in VSP. subst sp_val.
-      destruct CALLEE as [SLOT CALLEE]. rewrite SLOT in SBV. injection SBV as SBV. subst pc'0.
+      destruct CALLEE as [SLOT CALLEE]. rewrite SLOT in SBV. injection SBV as SBV. subst pc'.
       destruct (nth_error p 0) as [ [blk [|] ] | ] eqn:BLK0.
       * eapply bcc_step with (ds_s := [DRet None]) (os_s := [ORet (0, 0) spv])
           (ic2 := S_Running (((0, 0), sp !-> N (spv - 1); r, m), spv !-> FP (0, 0); sb, true)).
@@ -3912,7 +4108,7 @@ Proof.
         { ss. repeat econs; ss. }
         { eapply match_cfgs_ext_ct1; [eauto|eapply ctarget_exists; eauto| |eauto| ].
           - eapply Rsync1_upd; [|ss]. eapply Rsync_Rsync1; eauto.
-          - simpl. rewrite t_update_neq by discriminate. rewrite CALLEE.
+          - unfold ite. simpl. rewrite t_update_neq by discriminate. rewrite CALLEE.
             rewrite t_update_neq by discriminate. rewrite MSF. ss. }
       * eapply bcc_step with (ds_s := [DRet None]) (os_s := [ORet (0, 0) spv])
           (ic2 := S_Running (((0, 0), sp !-> N (spv - 1); r, m), spv !-> FP (0, 0); sb, true)).
@@ -3927,16 +4123,18 @@ Proof.
             + rewrite! t_update_neq by discriminate. auto. }
       * exfalso. destruct WFP as [NEP _]. red in NEP.
         eapply nth_error_None in BLK0. lia.
-  (* after return *)
-  - inv TGT; rewrite TO in *; clarify.
+  (* after return - mask computation *)
+  - src_inv_at FROM. cbn [fst snd] in *.
+    inv TGT; rewrite IN' in *; clarify.
     eapply bcc_stay; [tcomp|tcomp|].
-    econs. econs; eauto.
+    eapply match_cfgs_ext_msf.
+    + simpl. rewrite <- add_assoc. exact IN''.
     + replace (l, o) with ((l, o - 1) + 1) by (ss; f_equal; lia).
-      rewrite (pc_sync_next' _ _ _ _ WFP PC FROM (fun H => H)).
-      ss. rewrite <- add_assoc. reflexivity.
-    + eapply Rsync1_Rsync.
-      * eapply Rsync1_upd_tgt; eauto.
-      * rewrite t_update_eq. eauto.
+      rewrite (pc_sync_next' _ _ _ _ WFP SYNC FROM (fun H => H)).
+      simpl. rewrite <- !add_assoc. reflexivity.
+    + eapply Rsync1_upd_tgt; eauto.
+    + eauto.
+    + rewrite eval_mask_ite. auto.
 Qed.
 
 (* The glue lemma to connect ultimate_slh_bcc_single to the leakage transformers framework *)
@@ -3945,12 +4143,14 @@ Lemma uslh_safe_step_preserves_sim (p: prog) (isp: nat)
   (WFP: wf_prog p)
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
+  (UNUSED3: unused_prog mask p)
+  (UNUSED4: unused_prog mask2 p)
   (SPW: sp_writes_in_convention p) :
   safe_step_preserves_sim (Ls := IdealLang) (Lt := SpecLang) (hist := uslh_hist p (uslh_prog p) isp)
     p (uslh_prog p) (uslh_sim p) uslh_Tdir uslh_Tobs.
 Proof.
   intros ds h os_t s t t' SIM SAFE STEP.
-  destruct (ultimate_slh_bcc_single p s t t' ds os_t h NCT WFP UNUSED1 UNUSED2 SPW SIM STEP SAFE)
+  destruct (ultimate_slh_bcc_single p s t t' ds os_t h NCT WFP UNUSED1 UNUSED2 UNUSED3 UNUSED4 SPW SIM STEP SAFE)
     as (os' & ic2 & RUN & SIM' & OBS).
   exists ic2, os'. split; [exact RUN|]. split; [exact OBS|exact SIM'].
 Qed.
@@ -3967,7 +4167,7 @@ Qed.
 Lemma ultimate_slh_safe_bw_simulation (isp : nat) :
   has_safe_bw_simulation uslh_compiler (uslh_sync isp).
 Proof.
-  intros p_s p_t (-> & WFP & NCT & UNUSED1 & UNUSED2 & SPW & SAF & FST).
+  intros p_s p_t (-> & WFP & NCT & UNUSED1 & UNUSED2 & UNUSED3 & UNUSED4 & SPW & SAF & FST).
   (* Witnesses: the history tracks the target pc, ct flag and sp (starting from isp);
      the transformers translate directions/observations by the target instruction kind. *)
   exists (uslh_hist p_s (uslh_prog p_s) isp), (uslh_sim p_s), uslh_Tdir, uslh_Tobs.
@@ -3985,11 +4185,11 @@ Proof.
     + unfold tctrl. rewrite !t_update_neq by discriminate. rewrite VSP. reflexivity.
     + eapply match_cfgs_ext_ct1; [exact BLK|eapply ctarget_exists; eauto| |exact MSC|].
       (* spec_initial only sets the target-only registers msf and callee. *)
-      * eapply Rsync1_upd_tgt; [eapply Rsync1_upd_tgt; [exact REG|left; reflexivity]|right; reflexivity].
+      * eapply Rsync1_upd_tgt; [eapply Rsync1_upd_tgt; [exact REG|left; reflexivity]|right; left; reflexivity].
       (* callee = &(0,0), so the entry check keeps msf = 0. *)
       * reflexivity.
   (* The step diagram is the single-step backward compiler correctness lemma. *)
-  - exact (uslh_safe_step_preserves_sim p_s isp NCT WFP UNUSED1 UNUSED2 SPW).
+  - exact (uslh_safe_step_preserves_sim p_s isp NCT WFP UNUSED1 UNUSED2 UNUSED3 UNUSED4 SPW).
   (* step_shape_det: the same history means the same target pc and ct flag, and a
      speculative step's numbers of directions and observations depend only on those. *)
   - intros h s1 s2 t1 t2 t1' t2' ds1 ds2 os1 os2 [H1 _] [H2 _] ST1 ST2 PRE.
@@ -4589,7 +4789,7 @@ Proof.
   simpl in SP1, SP2.
   eapply (obs_eq_safe_bw_relsec (Ls := IdealLang) (Lt := SpecLang) (p_s := p) (p_t := uslh_prog p) (inp1 := (r1, m1)) (inp2 := (r2, m2))
             (ultimate_slh_safe_bw_simulation initial_sp)); [| | |exact SYNC1|exact SYNC2|exact COMP];
-  destruct COMP as (COMP & WFP & NCT & UNUSED1 & UNUSED2 & SPW & SAF & FST).
+  destruct COMP as (COMP & WFP & NCT & UNUSED1 & UNUSED2 & UNUSED3 & UNUSED4 & SPW & SAF & FST).
   - exact (seq_safe_ideal_safe p (0, 0) r1 m1 (mirror_mem m1) initial_sp WFP NCT FST SPW SP1 SAFE1).
   - exact (seq_safe_ideal_safe p (0, 0) r2 m2 (mirror_mem m2) initial_sp WFP NCT FST SPW SP2 SAFE2).
   - intros ds os1 os2 c1 c2 RUN1 RUN2.
@@ -4606,7 +4806,7 @@ Definition cet_prog (p: prog) : prog :=
 
 Definition spectre11_prog : prog := [
   (<{{ i[ call &(1,0); exit ] }}>, true);
-  (<{{ i[ branch (X < 1) to 2; ret ] }}>, true);
+  (<{{ i[ Z := X <= 0; branch Z to 2; ret ] }}>, true);
   (<{{ i[ store[X] <- Y; ret ] }}>, false);
   (<{{ i[ Z <- load[W]; exit ] }}>, false)
 ].
@@ -4662,6 +4862,7 @@ Lemma spectre11_seq_bounded s :
 Proof.
   ss.
   eapply seq_bounded_step; [eapply SSMI_Call with (sp_val := 1); ss|reflexivity|].
+  eapply seq_bounded_step; [eapply SSMI_Asgn; ss|reflexivity|].
   eapply seq_bounded_step; [eapply SSMI_Branch with (n := 0); ss|reflexivity|].
   eapply seq_bounded_step; [eapply SSMI_Ret with (sp_val := 2); ss|reflexivity|].
   eapply seq_bounded_step; [eapply SSMI_Term; ss|reflexivity|].
@@ -4698,6 +4899,7 @@ Proof.
   eapply sem_step_eq; [eapply SpecSMI_CTarget; ss| | |].
   1: eapply sem_step_eq; [eapply SpecSMI_Call with (sp_val := 1) (pc' := (1, 0)); ss| | |].
   1: eapply sem_step_eq; [eapply SpecSMI_CTarget; ss| | |].
+  1: eapply sem_step_eq; [eapply SpecSMI_Asgn; ss| | |].
   1: eapply sem_step_eq; [eapply SpecSMI_Branch with (n := 0) (b' := true); ss| | |].
   1: eapply sem_step_eq; [eapply SpecSMI_Store_Misspec with (n := 2); ss| | |].
   1: eapply sem_step_eq; [eapply SpecSMI_Ret_Misspec_Step with (sp_val := 2) (pc' := (3, 0));
@@ -4735,12 +4937,14 @@ Proof.
   exists spectre11_prog; [reflexivity|].
   assert (UNUSED: unused_prog sp spectre11_prog)
     by (unfold unused_prog; simpl; repeat econs; simpl; discriminate).
-  unfold uslh_compiler. splits; [reflexivity| | | | | | |ss].
+  unfold uslh_compiler. splits; [reflexivity| | | | | | | | |ss].
   - unfold wf_prog, nonempty_program. splits; [ss; lia| |].
     + repeat econs; unfold nonempty_block, last_inst_terminator, wf_lbl; ss; lia.
     + simpl. repeat (apply Forall_cons; [left; unfold unused_prog; simpl; repeat econs; simpl; discriminate|]).
       apply Forall_nil.
   - repeat econs.
+  - repeat econs; ss.
+  - repeat econs; ss.
   - repeat econs; ss.
   - repeat econs; ss.
   - apply unused_sp_writes_in_convention. exact UNUSED.
