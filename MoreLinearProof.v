@@ -324,21 +324,29 @@ Proof.
   do 3 rewrite Nat.eqb_refl. auto.
 Qed.
 
+Lemma eval_op_inject p len r1 r2 a1 a2
+  (INJ: match_reg p len r1 r2)
+  (TRANS: machine_operand p len a1 = Some a2) :
+  val_inject p len (MCC.eval_op r1 a1) (eval_op r2 a2).
+Proof.
+  destruct a1; ss; clarify. des_ifs. ss. clarify.
+Qed.
+
 Lemma eval_inject p len r1 r2 e1 e2
   (INJ: match_reg p len r1 r2)
   (TRANS: machine_exp p len e1 = Some e2) :
   val_inject p len (MCC.eval r1 e1) (eval r2 e2).
 Proof.
-  ginduction e1; ss; ii; clarify.
-  - des_ifs. ss.
-    hexploit IHe1_1; eauto. intros INJ1. hexploit IHe1_2; eauto. intros INJ2.
-    eapply (eval_binop_inject p len o); eauto.
-  - des_ifs_safe. hexploit IHe1_1; eauto. i. ss.
-    destruct (MCC.eval r1 e1_1); ss; auto. des_ifs_safe. ss. clarify.
-    des_ifs.
-    + hexploit IHe1_2; eauto.
-    + hexploit IHe1_3; eauto.
-  - des_ifs. ss. clarify.
+  destruct e1; ss.
+  - des_ifs. eapply eval_op_inject; eauto.
+  - des_ifs. eapply (eval_binop_inject p len o); eapply eval_op_inject; eauto.
+  - destruct (machine_operand p len b) as [b'|] eqn:B; ss.
+    destruct (machine_operand p len a1) as [a1'|] eqn:A1; ss.
+    destruct (machine_operand p len a2) as [a2'|] eqn:A2; ss. clarify. simpl.
+    hexploit (eval_op_inject p len r1 r2 b); eauto. intros INJB.
+    destruct (MCC.eval_op r1 b); ss; auto.
+    destruct (eval_op r2 b'); ss; clarify.
+    des_ifs; eapply eval_op_inject; eauto.
 Qed.
 
 Lemma asgn_match_reg p len v v' r r' x
@@ -723,7 +731,7 @@ Proof.
     eapply _offset_uslh_length. }
   destruct is_proc; ss; clarify; unfold MiniCET.uslh_ret in *; clarify.
   - change (last_inst_terminator
-      ([<{{ ctarget }}>; <{{ msf := (callee = (& (n, 0))) ? msf : 1 }}>] ++ List.concat a0, true)).
+      ([<{{ ctarget }}>; <{{ mask := callee = (& (n, 0)) }}>; <{{ msf := mask ? msf : 1 }}>] ++ List.concat a0, true)).
     eapply last_inst_terminator_app_r. auto.
 Qed.
 
@@ -736,9 +744,9 @@ Proof.
   eapply bind_inv in USLH. des. subst. ss. unfold MiniCET.uslh_ret in *. clarify.
   assert (Forall last_inst_terminator pm0).
   { clear -USLH. unfold add_index_uslh in *.
-    assert (Datatypes.length (_offset_uslh l (if b then 2 else 0)) = Datatypes.length l).
+    assert (Datatypes.length (_offset_uslh l (if b then 3 else 0)) = Datatypes.length l).
     { eapply _offset_uslh_length. }
-    remember (_offset_uslh l (if b then 2 else 0)) as ll. clear Heqll.
+    remember (_offset_uslh l (if b then 3 else 0)) as ll. clear Heqll.
     ginduction l; ii.
     - destruct ll; ss. unfold mapM in USLH. ss. unfold MiniCET.uslh_ret in USLH. clarify.
     - destruct ll; ss. eapply mapM_cons_inv in USLH. des. subst.
@@ -1241,6 +1249,26 @@ Proof.
   eapply val_inject_fp_n; eauto.
 Qed.
 
+Lemma machine_exp_op p len a a'
+  (TRANS: machine_operand p len a = Some a') :
+  machine_exp p len (AOp a) = Some (AOp a').
+Proof. simpl. rewrite TRANS. reflexivity. Qed.
+
+Lemma eval_op_inject_nat p len r r' (a a': operand) n
+  (REG: match_reg p len r r')
+  (TRANS: machine_operand p len a = Some a')
+  (SRC: to_nat (MCC.eval r a) = Some n) :
+  to_nat (eval r' a') = Some n.
+Proof. eapply eval_inject_nat; eauto. eapply machine_exp_op; eauto. Qed.
+
+Lemma eval_op_inject_fp p len r r' (a a': operand) l0 l
+  (REG: match_reg p len r r')
+  (TRANS: machine_operand p len a = Some a')
+  (SRC: to_fp (MCC.eval r a) = Some l0)
+  (TGT: to_nat (eval r' a') = Some l) :
+  pc_inj p len l0 = Some l.
+Proof. eapply eval_inject_fp; eauto. eapply machine_exp_op; eauto. Qed.
+
 Lemma src_div_inv p pc r m sb ms x e1 e2 ds os st
   (INST: p[[pc]] = Some <{{ x <- div e1, e2 }}>)
   (STEP: p |- <(( S_Running ((pc, r, m), sb, false, ms) ))> -->_ ds ^^ os <(( st ))>) :
@@ -1340,8 +1368,10 @@ Proof.
   - exploit tgt_inv; eauto. intros (i0 & SRC & MI). rewrite ISRC in SRC. inv SRC.
     unfold machine_inst in MI. des_ifs.
     exploit src_div_inv; eauto. intros (n1 & n2 & EV1 & EV2).
-    exploit (eval_inject_nat p (mem_length m') r r' e0 e1); eauto. intros TEV1.
-    exploit (eval_inject_nat p (mem_length m') r r' e3 e2); eauto. intros TEV2.
+    match goal with H1: machine_operand _ _ ?a1 = Some _, H2: machine_operand _ _ ?a2 = Some _,
+                    D: p[[_]] = Some (IDiv _ ?a1 ?a2) |- _ =>
+      pose proof (eval_op_inject_nat _ _ _ _ _ _ _ REG H1 EV1) as TEV1;
+      pose proof (eval_op_inject_nat _ _ _ _ _ _ _ REG H2 EV2) as TEV2 end.
     rewrite TEV1, TEV2 in *. clarify.
     esplits.
     + eapply MiniCET_Index.SpecSMI_Div; eauto.
@@ -1352,7 +1382,7 @@ Proof.
   - exploit tgt_inv; eauto. intros (i0 & SRC & MI). rewrite ISRC in SRC. inv SRC.
     unfold machine_inst in MI. des_ifs.
     all: exploit src_branch_inv; eauto; intros (n0 & EV).
-    all: exploit eval_inject_nat; eauto; intros TEV.
+    all: exploit eval_op_inject_nat; eauto; intros TEV.
     all: rewrite TEV in *; clarify.
     all: esplits; [eapply MiniCET_Index.SpecSMI_Branch; eauto
                   |econs; [|reflexivity|exact REG|exact MEM|exact SMEM]
@@ -1395,8 +1425,8 @@ Proof.
     match goal with H: machine_exp _ _ ?a = Some _, E: to_nat (MCC.eval _ ?a) = Some _ |- _ =>
       pose proof (eval_inject_nat _ _ _ _ _ _ _ REG H E) as TEV end.
     rewrite TEV in *. clarify.
-    match goal with H: machine_exp _ _ _ = Some e' |- _ =>
-      pose proof (eval_inject _ _ _ _ _ _ REG H) as VI end.
+    match goal with H: machine_operand _ _ _ = Some _ |- _ =>
+      pose proof (eval_inject _ _ _ _ _ _ REG (machine_exp_op _ _ _ _ H)) as VI end.
     esplits.
     + eapply MiniCET_Index.SpecSMI_Store; eauto.
     + econs; [i; exploit pc_inj_inc; eauto| |exact REG| |].
@@ -1411,8 +1441,8 @@ Proof.
     match goal with H: machine_exp _ _ ?a = Some _, E: to_nat (MCC.eval _ ?a) = Some _ |- _ =>
       pose proof (eval_inject_nat _ _ _ _ _ _ _ REG H E) as TEV end.
     rewrite TEV in *. clarify.
-    match goal with H: machine_exp _ _ _ = Some e' |- _ =>
-      pose proof (eval_inject _ _ _ _ _ _ REG H) as VI end.
+    match goal with H: machine_operand _ _ _ = Some _ |- _ =>
+      pose proof (eval_inject _ _ _ _ _ _ REG (machine_exp_op _ _ _ _ H)) as VI end.
     esplits.
     + eapply MiniCET_Index.SpecSMI_Store_Misspec; eauto.
     + econs; [i; exploit pc_inj_inc; eauto|reflexivity|exact REG|exact MEM|].
@@ -1422,7 +1452,7 @@ Proof.
   - exploit tgt_inv; eauto. intros (i0 & SRC & MI). rewrite ISRC in SRC. inv SRC.
     unfold machine_inst in MI. des_ifs.
     exploit src_call_inv; eauto. intros (l0 & spv & EFP & SP & TOP).
-    exploit eval_inject_fp; eauto. intros INJL.
+    exploit eval_op_inject_fp; eauto. intros INJL.
     exploit match_reg_N; eauto. intros TSP. rewrite TSP in *. clarify.
     exploit MiniCET_Index.block_always_terminator_prog_aux; [exact WFP|exact ISRC|intros X; exact X|].
     intros (i_next & INXT).
@@ -1440,7 +1470,7 @@ Proof.
   - exploit tgt_inv; eauto. intros (i0 & SRC & MI). rewrite ISRC in SRC. inv SRC.
     unfold machine_inst in MI. des_ifs.
     exploit src_call_misspec_inv; eauto. intros (l0 & spv & EFP & SP).
-    exploit eval_inject_fp; eauto. intros INJL.
+    exploit eval_op_inject_fp; eauto. intros INJL.
     exploit match_reg_N; eauto. intros TSP. rewrite TSP in *. clarify.
     exploit MiniCET_Index.block_always_terminator_prog_aux; [exact WFP|exact ISRC|intros X; exact X|].
     intros (i_next & INXT).
@@ -1680,6 +1710,8 @@ Lemma spec_eval_relative_secure_machine
   (CALLEE2: r2' ! callee = N (mem_length m2'))
   (UNUSED1: unused_prog msf p)
   (UNUSED2: unused_prog callee p)
+  (UNUSED3: unused_prog mask p)
+  (UNUSED4: unused_prog mask2 p)
   (SPW: sp_writes_in_convention p)
   (SAF: stack_accesses_in_frame p)
   (WFREG1: wf_reg p r1)

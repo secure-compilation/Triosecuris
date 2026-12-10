@@ -242,43 +242,56 @@ Definition no_fp (r: reg) : Prop :=
        | None => True
        end.
 
-Fixpoint eval (st : reg) (e: exp) : val :=
-  match e with
+Definition eval_op (st : reg) (a: operand) : val :=
+  match a with
   | ANum n => N n
   | AId x => M.t_apply st x
-  | ABin b e1 e2 => eval_binop b (eval st e1) (eval st e2)
-  | <{b ? e1 : e2}> =>
-      match to_nat (eval st b) with
-      | Some n1 => if not_zero n1 then eval st e1 else eval st e2
+  | <{&l}> => N 0 (* unreachable *)
+  end.
+
+Definition eval (st : reg) (e: exp) : val :=
+  match e with
+  | AOp a => eval_op st a
+  | ABin b a1 a2 => eval_binop b (eval_op st a1) (eval_op st a2)
+  | <{b ? a1 : a2}> =>
+      match to_nat (eval_op st b) with
+      | Some n1 => if not_zero n1 then eval_op st a1 else eval_op st a2
       | None => UV
       end
-  | <{&l}> => N 0 (* unreachable *)
   end.
 
 End MoreLinearCommon.
 
-Fixpoint machine_exp (p: MiniCET.prog) (len: nat) (e: exp) : option exp :=
-  match e with
-  | ANum _ | AId _ => Some e
+Definition machine_operand (p: MiniCET.prog) (len: nat) (a: operand) : option operand :=
+  match a with
+  | ANum _ | AId _ => Some a
   | FPtr l => match pc_inj p len l with
              | Some l' => Some (ANum l')
              | None => None
              end
-  | ABin o e1 e2 => match machine_exp p len e1, machine_exp p len e2 with
-                   | Some e1', Some e2' => Some (ABin o e1' e2')
+  end.
+
+Definition machine_exp (p: MiniCET.prog) (len: nat) (e: exp) : option exp :=
+  match e with
+  | AOp a => match machine_operand p len a with
+            | Some a' => Some (AOp a')
+            | None => None
+            end
+  | ABin o a1 a2 => match machine_operand p len a1, machine_operand p len a2 with
+                   | Some a1', Some a2' => Some (ABin o a1' a2')
                    | _, _ => None
                    end
-  | ACTIf e1 e2 e3 => match machine_exp p len e1, machine_exp p len e2, machine_exp p len e3 with
-                     | Some e1', Some e2', Some e3' => Some (ACTIf e1' e2' e3')
+  | ACTIf a1 a2 a3 => match machine_operand p len a1, machine_operand p len a2, machine_operand p len a3 with
+                     | Some a1', Some a2', Some a3' => Some (ACTIf a1' a2' a3')
                      | _, _, _ => None
                      end
   end.
 
 Definition machine_inst (p: MiniCET.prog) (len: nat) (i: inst) : option inst :=
   match i with
-  | <{{branch e to l}}> =>
-    match machine_exp p len e, pc_inj p len (l, 0) with
-    | Some e', Some l' => Some <{{ branch e' to l' }}>
+  | <{{branch a to l}}> =>
+    match machine_operand p len a, pc_inj p len (l, 0) with
+    | Some a', Some l' => Some <{{ branch a' to l' }}>
     | _, _ => None
     end
   | <{{jump l}}> =>
@@ -286,9 +299,9 @@ Definition machine_inst (p: MiniCET.prog) (len: nat) (i: inst) : option inst :=
     | Some l' => Some <{{ jump l' }}>
     | _ => None
     end
-  | ICall e =>
-    match machine_exp p len e with
-    | Some e' => Some (ICall e')
+  | ICall a =>
+    match machine_operand p len a with
+    | Some a' => Some (ICall a')
     | _ => None
     end
   | IAsgn x e =>
@@ -296,9 +309,9 @@ Definition machine_inst (p: MiniCET.prog) (len: nat) (i: inst) : option inst :=
     | Some e' => Some (IAsgn x e')
     | _ => None
     end
-  | IDiv x e1 e2 =>
-    match machine_exp p len e1, machine_exp p len e2 with
-    | Some e1', Some e2' => Some (IDiv x e1' e2')
+  | IDiv x a1 a2 =>
+    match machine_operand p len a1, machine_operand p len a2 with
+    | Some a1', Some a2' => Some (IDiv x a1' a2')
     | _, _ => None
     end
   | ILoad x e =>
@@ -306,9 +319,9 @@ Definition machine_inst (p: MiniCET.prog) (len: nat) (i: inst) : option inst :=
     | Some e' => Some (ILoad x e')
     | _ => None
     end
-  | IStore e1 e2 =>
-    match machine_exp p len e1, machine_exp p len e2 with
-    | Some e1', Some e2' => Some (IStore e1' e2')
+  | IStore e a =>
+    match machine_exp p len e, machine_operand p len a with
+    | Some e', Some a' => Some (IStore e' a')
     | _, _ => None
     end
   | ISkip | IRet | ICTarget | IExit => Some i
@@ -371,21 +384,29 @@ Proof.
   ii. subst; clarify.
 Qed.
 
+Lemma eval_op_inject p len r1 r2 a1 a2
+  (INJ: reg_inject p len r1 r2)
+  (TRANS: machine_operand p len a1 = Some a2) :
+  val_inject p len (MiniC.eval_op r1 a1) (MoreLinearC.eval_op r2 a2).
+Proof.
+  destruct a1; ss; clarify. des_ifs. ss. clarify.
+Qed.
+
 Lemma eval_inject p len r1 r2 e1 e2
   (INJ: reg_inject p len r1 r2)
   (TRANS: machine_exp p len e1 = Some e2) :
   val_inject p len (MiniC.eval r1 e1) (MoreLinearC.eval r2 e2).
 Proof.
-  ginduction e1; ss; ii; clarify.
-  - des_ifs. ss.
-    hexploit IHe1_1; eauto. intros INJ1. hexploit IHe1_2; eauto. intros INJ2.
-    eapply (eval_binop_inject p len o); eauto.
-  - des_ifs_safe. hexploit IHe1_1; eauto. i. ss.
-    destruct (MiniC.eval r1 e1_1); ss; auto. des_ifs_safe. ss. clarify.
-    des_ifs.
-    + hexploit IHe1_2; eauto.
-    + hexploit IHe1_3; eauto.
-  - des_ifs. ss. clarify.
+  destruct e1; ss.
+  - des_ifs. eapply eval_op_inject; eauto.
+  - des_ifs. eapply (eval_binop_inject p len o); eapply eval_op_inject; eauto.
+  - destruct (machine_operand p len b) as [b'|] eqn:B; ss.
+    destruct (machine_operand p len a1) as [a1'|] eqn:A1; ss.
+    destruct (machine_operand p len a2) as [a2'|] eqn:A2; ss. clarify. simpl.
+    hexploit (eval_op_inject p len r1 r2 b); eauto. intros INJB.
+    destruct (MiniC.eval_op r1 b); ss; auto.
+    destruct (eval_op r2 b'); ss; clarify.
+    des_ifs; eapply eval_op_inject; eauto.
 Qed.
 
 End SimCommon.
